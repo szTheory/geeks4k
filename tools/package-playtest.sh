@@ -17,6 +17,10 @@ if [ "${#revision}" -ne 40 ]; then
 fi
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+if [ ! -f "$build/playtest-build.txt" ]; then
+    printf 'Configure and build the libretro module and CTest targets first\n' >&2
+    exit 1
+fi
 core=$("$root/tools/stage-libretro.sh" "$build")
 stage=$(dirname "$core")
 work=$(mktemp -d "$stage/.playtest.XXXXXX")
@@ -25,30 +29,29 @@ trap 'exit 1' HUP INT TERM
 
 cp "$core" "$build/libretro-av.cpr" "$build/libretro-asic.cpr" "$work/"
 cp "$root/docs/playtest.md" "$work/README.md"
+cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD-PARTY-NOTICES.txt" "$work/"
 {
     printf 'Source commit %s\n' "$revision"
     printf 'Target Linux x86_64\n'
-    printf 'Build CMake Release\n'
+    cat "$build/playtest-build.txt"
 } > "$work/BUILD.txt"
-{
-    printf 'Z80 core (chips)\n'
-    sed -n '206,225p' "$root/src/third_party/z80.h"
-    printf '\nLibretro ABI header\n'
-    sed -n '9,28p' "$root/src/third_party/libretro.h"
-} > "$work/THIRD-PARTY-NOTICES.txt"
 
 (
     cd "$work"
     sha256sum geeks4k_libretro.so libretro-av.cpr libretro-asic.cpr > SHA256SUMS
     tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 \
-        -cf playtest.tar BUILD.txt README.md SHA256SUMS THIRD-PARTY-NOTICES.txt \
+        -cf playtest.tar BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt \
         geeks4k_libretro.so libretro-av.cpr libretro-asic.cpr
 )
 digest_line=$(sha256sum "$work/playtest.tar")
-bundle="$stage/geeks4k-playtest-${digest_line%% *}.tar"
+digest=${digest_line%% *}
+archive="geeks4k-playtest-$digest.tar"
+bundle="$stage/$archive"
 if [ -e "$bundle" ]; then
     cmp "$work/playtest.tar" "$bundle"
 else
     mv "$work/playtest.tar" "$bundle"
 fi
+printf '%s  %s\n' "$digest" "$archive" > "$work/archive.sha256"
+mv "$work/archive.sha256" "$bundle.sha256"
 printf '%s\n' "$bundle"

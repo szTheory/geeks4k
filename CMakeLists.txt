@@ -41,6 +41,11 @@ if(BUILD_TESTING)
         add_dependencies(libretro_diagnostic libretro_fixtures geeks4k_libretro)
         add_test(NAME gx4000_libretro COMMAND libretro_diagnostic
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_av_fixture}" "${libretro_asic_fixture}")
+        file(GENERATE OUTPUT "$<TARGET_FILE_DIR:geeks4k_libretro>/playtest-build.txt"
+            CONTENT "CMake ${CMAKE_VERSION}
+Configuration $<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,default>
+C compiler ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}
+")
     endif()
 endif()
 
