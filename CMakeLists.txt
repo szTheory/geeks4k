@@ -5,7 +5,7 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-add_library(geeks4k_machine STATIC src/gx4000.c src/cpr.c)
+add_library(geeks4k_machine STATIC src/gx4000.c src/cpr.c src/asic.c)
 target_include_directories(geeks4k_machine PUBLIC include)
 set_target_properties(geeks4k_machine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -17,6 +17,7 @@ if(BUILD_TESTING)
     add_test(NAME gx4000_boot COMMAND cartridge_diagnostic boot)
     add_test(NAME gx4000_cpr_refusal COMMAND cartridge_diagnostic refusal)
     add_test(NAME gx4000_av COMMAND cartridge_diagnostic av)
+    add_test(NAME gx4000_asic COMMAND cartridge_diagnostic asic)
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

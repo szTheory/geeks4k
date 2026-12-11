@@ -11,8 +11,17 @@ typedef struct {
     uint8_t opcode;
 } gx4000_fetch;
 
+typedef struct {
+    uint64_t frame_start;
+    uint64_t asserted;
+    uint64_t acknowledged;
+    unsigned line;
+    unsigned character;
+} gx4000_raster_irq;
+
 uint8_t gx4000_diagnostic_ram(const gx4000 *machine, uint16_t address);
 uint64_t gx4000_diagnostic_ticks(const gx4000 *machine);
 size_t gx4000_diagnostic_fetches(const gx4000 *machine, gx4000_fetch *out);
+gx4000_raster_irq gx4000_diagnostic_irq(const gx4000 *machine);
 
 #endif

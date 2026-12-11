@@ -1,0 +1,98 @@
+#include "asic.h"
+
+/* CRTC select protocol: nonzero to arm, zero, then the key and lock state. */
+void gx4000_asic_crtc_select(gx4000_asic *asic, uint8_t value)
+{
+    static const uint8_t key[] = {
+        0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4,
+        0x62, 0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a
+    };
+    const unsigned step = asic->lock_progress;
+    if (step == 0) {
+        asic->lock_progress = value != 0;
+    } else if (step <= sizeof(key)) {
+        asic->lock_progress = value == key[step - 1] ? step + 1 : value != 0;
+    } else {
+        asic->unlocked = value == 0xcd;
+        asic->lock_progress = 0;
+    }
+}
+
+bool gx4000_asic_mapped(const gx4000_asic *asic, uint16_t address)
+{
+    return (asic->rmr2 & 0x18) == 0x18 && address >= 0x4000 && address < 0x8000;
+}
+
+uint8_t gx4000_asic_read(const gx4000_asic *asic, uint16_t address)
+{
+    if (address >= 0x4000 && address < 0x5000)
+        return asic->tiles[address - 0x4000];
+    if (address >= 0x6000 && address < 0x6080) {
+        const gx4000_sprite *sprite = &asic->sprite[(address - 0x6000) / 8];
+        switch (address & 7) {
+        case 0: return (uint8_t)sprite->x;
+        case 1: return (uint8_t)(sprite->x >> 8);
+        case 2: return (uint8_t)sprite->y;
+        case 3: return (uint8_t)(sprite->y >> 8);
+        }
+    }
+    if (address >= 0x6400 && address < 0x6440) {
+        const uint16_t color = asic->ink[(address - 0x6400) / 2];
+        return (uint8_t)(color >> ((address & 1) * 8));
+    }
+    if (address == 0x6c0f)
+        return asic->raster_acknowledged ? 0x80 : 0;
+    return 0xff;
+}
+
+void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
+{
+    if (address >= 0x4000 && address < 0x5000) {
+        asic->tiles[address - 0x4000] = value & 15;
+    } else if (address >= 0x6000 && address < 0x6080) {
+        gx4000_sprite *sprite = &asic->sprite[(address - 0x6000) / 8];
+        switch (address & 7) {
+        case 0: sprite->x = (sprite->x & 0x300) | value; break;
+        case 1: sprite->x = (sprite->x & 0xff) | ((value & 3) << 8); break;
+        case 2: sprite->y = (sprite->y & 0x100) | value; break;
+        case 3: sprite->y = (sprite->y & 0xff) | ((value & 1) << 8); break;
+        case 4: sprite->magnification = value & 15; break;
+        }
+    } else if (address >= 0x6400 && address < 0x6440) {
+        uint16_t *color = &asic->ink[(address - 0x6400) / 2];
+        if ((address & 1) != 0)
+            *color = (*color & 0xff) | ((value & 15) << 8);
+        else
+            *color = (*color & 0xf00) | value;
+    } else if (address == 0x6800) {
+        asic->pri = value;
+    } else if (address == 0x6805) {
+        asic->ivr = value;
+    }
+}
+
+void gx4000_asic_overlay(const gx4000_asic *asic, unsigned x, unsigned y,
+                         uint8_t pens[16])
+{
+    /* Draw from lowest to highest priority. Position subtraction wraps in the
+     * ASIC coordinate fields, so clipped negative positions remain in range. */
+    for (int number = GX4000_SPRITE_COUNT - 1; number >= 0; --number) {
+        const gx4000_sprite *sprite = &asic->sprite[number];
+        const unsigned x_scale = sprite->magnification >> 2;
+        const unsigned y_scale = sprite->magnification & 3;
+        if (x_scale == 0 || y_scale == 0)
+            continue;
+
+        const unsigned dy = (y - sprite->y) & 511;
+        const unsigned row = dy >> (y_scale - 1);
+        if (row >= GX4000_SPRITE_SIZE)
+            continue;
+        const uint8_t *tile_row = asic->tiles + (unsigned)number * 256 + row * 16;
+        for (unsigned dot = 0; dot < 16; ++dot) {
+            const unsigned dx = (x + dot - sprite->x) & 1023;
+            const unsigned column = dx >> (x_scale - 1);
+            if (column < GX4000_SPRITE_SIZE && tile_row[column] != 0)
+                pens[dot] = 16 + tile_row[column];
+        }
+    }
+}

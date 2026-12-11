@@ -1,5 +1,6 @@
 #include "geeks4k/gx4000.h"
 
+#include "asic.h"
 #include "cpr.h"
 #include "diagnostic.h"
 
@@ -13,12 +14,12 @@
 
 enum { FRAME_BYTES = GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT };
 
-/* CPC hardware-ink codes, in Gate Array order, as 0xRRGGBB. */
-static const uint32_t legacy_ink[32] = {
-    0x808080, 0x808080, 0x00ff80, 0xffff80, 0x000080, 0xff0080, 0x008080, 0xff8080,
-    0xff0080, 0xffff80, 0xffff00, 0xffffff, 0xff0000, 0xff00ff, 0xff8000, 0xff80ff,
-    0x000080, 0x00ff80, 0x00ff00, 0x00ffff, 0x000000, 0x0000ff, 0x008000, 0x0080ff,
-    0x800080, 0x80ff80, 0x80ff00, 0x80ffff, 0x800000, 0x8000ff, 0x808000, 0x8080ff
+/* CPC hardware-ink codes, in Gate Array order, as ASIC 0xGRB. */
+static const uint16_t legacy_ink[32] = {
+    0x888, 0x888, 0xf08, 0xff8, 0x008, 0x0f8, 0x808, 0x8f8,
+    0x0f8, 0xff8, 0xff0, 0xfff, 0x0f0, 0x0ff, 0x8f0, 0x8ff,
+    0x008, 0xf08, 0xf00, 0xf0f, 0x000, 0x00f, 0x800, 0x80f,
+    0x088, 0xf88, 0xf80, 0xf8f, 0x080, 0x08f, 0x880, 0x88f
 };
 
 typedef struct {
@@ -29,6 +30,7 @@ typedef struct {
     unsigned start;
     unsigned front;
     uint64_t frame_number;
+    uint64_t frame_start;
     bool drawing;
     uint8_t pixels[2][FRAME_BYTES];
 } gx4000_crtc;
@@ -57,13 +59,15 @@ typedef struct {
     bool upper_rom;
     uint8_t video_mode;
     uint8_t pen;
-    uint32_t ink[17];
+    gx4000_asic asic;
     gx4000_crtc crtc;
     gx4000_psg psg;
     gx4000_ppi ppi;
-    uint8_t pad;
+    uint8_t pad[2];
+    bool pause;
     size_t fetched;
     gx4000_fetch trace[GX4000_TRACE_LENGTH];
+    gx4000_raster_irq raster_irq;
 } gx4000_hardware;
 
 struct gx4000 {
@@ -93,6 +97,7 @@ bool gx4000_reset(gx4000 *machine)
     hw->lower_rom = true;
     hw->upper_rom = true;
     hw->upper_bank = 1;
+    hw->asic.ivr = 1;
     hw->ppi.control = 0x92; /* A and B input, C output on ASIC reset */
     hw->pins = z80_init(&hw->cpu);
     return true;
@@ -113,8 +118,12 @@ gx4000_status gx4000_load(gx4000 *machine, const void *bytes, size_t size)
 static uint8_t memory_read(const gx4000 *machine, uint16_t address)
 {
     const gx4000_hardware *hw = &machine->hw;
-    if (hw->lower_rom && address < 0x4000)
-        return machine->cart->bank[0][address];
+    if (gx4000_asic_mapped(&hw->asic, address))
+        return gx4000_asic_read(&hw->asic, address);
+    const unsigned mapped_segment = (hw->asic.rmr2 >> 3) & 3;
+    const unsigned lower_segment = mapped_segment == 3 ? 0 : mapped_segment;
+    if (hw->lower_rom && (address >> 14) == lower_segment)
+        return machine->cart->bank[hw->asic.rmr2 & 7][address & 0x3fff];
     if (hw->upper_rom && address >= 0xc000)
         return machine->cart->bank[hw->upper_bank][address - 0xc000];
     return hw->ram[address];
@@ -127,12 +136,18 @@ static void gate_array_write(gx4000_hardware *hw, uint8_t value)
         hw->pen = (value & 16) != 0 ? 16 : value & 15;
         break;
     case 1:
-        hw->ink[hw->pen] = legacy_ink[value & 31];
+        hw->asic.ink[hw->pen] = legacy_ink[value & 31];
         break;
     case 2:
+        if ((value & 0x20) != 0 && hw->asic.unlocked) {
+            hw->asic.rmr2 = value & 31;
+            break;
+        }
         hw->video_mode = value & 3;
         hw->lower_rom = (value & 4) == 0;
         hw->upper_rom = (value & 8) == 0;
+        if ((value & 0x10) != 0)
+            hw->asic.raster_pending = false;
         break;
     }
 }
@@ -187,12 +202,26 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
     const gx4000_psg *psg = &hw->psg;
     if (reg == 2)
         return ppi->c;
+    if (reg == 1) {
+        const gx4000_crtc *crtc = &hw->crtc;
+        const unsigned vsync_line = (crtc->reg[7] & 127) * ((crtc->reg[9] & 31) + 1);
+        const unsigned width = crtc->reg[3] >> 4;
+        const bool vsync = crtc->line >= vsync_line &&
+                           crtc->line - vsync_line < (width == 0 ? 16 : width);
+        return (ppi->control & 2) != 0 ? (vsync ? 0xff : 0xfe) : 0xff;
+    }
     if (reg == 0) {
         if ((ppi->control & 0x10) == 0)
             return ppi->a;
         if ((ppi->control & 8) == 0 && (ppi->c >> 6) == 1) {
-            if (psg->selected == 14 && (psg->reg[7] & 0x40) == 0)
-                return (ppi->c & 15) == 9 ? (uint8_t)~hw->pad : 0xff;
+            if (psg->selected == 14 && (psg->reg[7] & 0x40) == 0) {
+                switch (ppi->c & 15) {
+                case 9: return (uint8_t)~hw->pad[0];
+                case 6: return (uint8_t)~hw->pad[1];
+                case 3: return hw->pause ? 0xf7 : 0xff;
+                default: return 0xff;
+                }
+            }
             return psg->reg[psg->selected];
         }
     }
@@ -220,6 +249,7 @@ static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
     gx4000_crtc *crtc = &hw->crtc;
     switch ((port >> 8) & 3) {
     case 0:
+        gx4000_asic_crtc_select(&hw->asic, value);
         crtc->select = value & 31;
         break;
     case 1:
@@ -264,14 +294,19 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
     const bool visible = column < crtc->reg[1] && row < (crtc->reg[6] & 127);
     const unsigned ma = crtc->start + row * crtc->reg[1] + column;
     const uint16_t address = screen_address(ma, line % character_height);
+    uint8_t pens[16];
+    if (visible) {
+        for (unsigned dot = 0; dot < 16; ++dot)
+            pens[dot] = pixel_pen(hw->video_mode, hw->ram[address + dot / 8], dot % 8);
+        gx4000_asic_overlay(&hw->asic, column * 16, line, pens);
+    } else {
+        memset(pens, 16, sizeof(pens));
+    }
     for (unsigned dot = 0; dot < 16; ++dot) {
-        unsigned pen = 16;
-        if (visible)
-            pen = pixel_pen(hw->video_mode, hw->ram[address + dot / 8], dot % 8);
-        const uint32_t rgb = hw->ink[pen];
-        *dst++ = (uint8_t)(rgb >> 16);
-        *dst++ = (uint8_t)(rgb >> 8);
-        *dst++ = (uint8_t)rgb;
+        const uint16_t rgb = hw->asic.ink[pens[dot]];
+        *dst++ = (uint8_t)(((rgb >> 4) & 15) * 17);
+        *dst++ = (uint8_t)((rgb >> 8) * 17);
+        *dst++ = (uint8_t)((rgb & 15) * 17);
     }
 }
 
@@ -284,7 +319,15 @@ static void clock_crtc(gx4000_hardware *hw)
     if (crtc->drawing && crtc->column < GX4000_VIDEO_WIDTH / 16 &&
         crtc->line < GX4000_VIDEO_HEIGHT)
         draw_character(hw, character_height);
-    if (++crtc->column <= crtc->reg[0])
+    ++crtc->column;
+    if (crtc->column == crtc->reg[2] && crtc->column <= crtc->reg[0] &&
+        hw->asic.pri != 0 && crtc->line == hw->asic.pri) {
+        hw->asic.raster_pending = true;
+        hw->raster_irq = (gx4000_raster_irq){
+            crtc->frame_start, hw->ticks, 0, crtc->line, crtc->column
+        };
+    }
+    if (crtc->column <= crtc->reg[0])
         return;
 
     crtc->column = 0;
@@ -292,6 +335,7 @@ static void clock_crtc(gx4000_hardware *hw)
         return;
 
     crtc->line = 0;
+    crtc->frame_start = hw->ticks;
     if (crtc->drawing) {
         crtc->front ^= 1;
         ++crtc->frame_number;
@@ -305,7 +349,10 @@ static void clock_crtc(gx4000_hardware *hw)
 static void clock_cpu(gx4000 *machine)
 {
     gx4000_hardware *hw = &machine->hw;
-    uint64_t pins = z80_tick(&hw->cpu, hw->pins);
+    uint64_t pins = hw->pins & ~Z80_INT;
+    if (hw->asic.raster_pending)
+        pins |= Z80_INT;
+    pins = z80_tick(&hw->cpu, pins);
     const uint16_t address = Z80_GET_ADDR(pins);
 
     if ((pins & (Z80_MREQ | Z80_RD)) == (Z80_MREQ | Z80_RD)) {
@@ -314,7 +361,17 @@ static void clock_cpu(gx4000 *machine)
         if ((pins & Z80_M1) != 0 && hw->fetched < GX4000_TRACE_LENGTH)
             hw->trace[hw->fetched++] = (gx4000_fetch){hw->ticks, address, data};
     } else if ((pins & (Z80_MREQ | Z80_WR)) == (Z80_MREQ | Z80_WR)) {
-        hw->ram[address] = Z80_GET_DATA(pins);
+        const uint8_t data = Z80_GET_DATA(pins);
+        if (gx4000_asic_mapped(&hw->asic, address))
+            gx4000_asic_write(&hw->asic, address, data);
+        else
+            hw->ram[address] = data;
+    } else if ((pins & (Z80_IORQ | Z80_M1)) == (Z80_IORQ | Z80_M1)) {
+        const uint8_t vector = (hw->asic.ivr & 0xf8) | 6;
+        Z80_SET_DATA(pins, vector);
+        hw->asic.raster_pending = false;
+        hw->asic.raster_acknowledged = true;
+        hw->raster_irq.acknowledged = hw->ticks;
     } else if ((pins & (Z80_IORQ | Z80_WR)) == (Z80_IORQ | Z80_WR)) {
         port_write(hw, address, Z80_GET_DATA(pins));
     } else if ((pins & (Z80_IORQ | Z80_RD)) == (Z80_IORQ | Z80_RD)) {
@@ -387,7 +444,14 @@ bool gx4000_advance(gx4000 *machine, uint32_t ticks)
 
 void gx4000_set_pad(gx4000 *machine, uint8_t buttons)
 {
-    machine->hw.pad = buttons & 0x3f;
+    machine->hw.pad[0] = buttons & 0x3f;
+}
+
+void gx4000_set_input(gx4000 *machine, uint8_t pad1, uint8_t pad2, bool pause)
+{
+    gx4000_set_pad(machine, pad1);
+    machine->hw.pad[1] = pad2 & 0x3f;
+    machine->hw.pause = pause;
 }
 
 bool gx4000_advance_audio(gx4000 *machine, uint32_t ticks, int16_t *pcm,
@@ -430,4 +494,9 @@ size_t gx4000_diagnostic_fetches(const gx4000 *machine, gx4000_fetch *out)
     const gx4000_hardware *hw = &machine->hw;
     memcpy(out, hw->trace, hw->fetched * sizeof(*out));
     return hw->fetched;
+}
+
+gx4000_raster_irq gx4000_diagnostic_irq(const gx4000 *machine)
+{
+    return machine->hw.raster_irq;
 }

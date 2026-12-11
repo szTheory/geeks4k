@@ -14,11 +14,17 @@
     } while (0)
 
 enum {
-    FIXTURE_CAPACITY = 512,
+    FIXTURE_CAPACITY = 1024,
     PAL_FRAME_TICKS = 64 * 312 * 4,
     FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
     READBACK = 0x9000,
-    PAD_READBACK = 0x9002
+    PAD_READBACK = 0x9002,
+    PAD2_READBACK = 0x9003,
+    PAUSE_READBACK = 0x9004,
+    LOCKED_RAM = 0x9005,
+    FRESH_PALETTE = 0x9006,
+    UNMAPPED_RAM = 0x9007,
+    REMAPPED_PALETTE = 0x9008
 };
 
 typedef struct {
@@ -86,6 +92,19 @@ static void ay_write(fixture *code, uint8_t reg, uint8_t value)
     out_byte(code, 0xf6, 0);
 }
 
+static fixture wrap_cartridge(const fixture *code, uint8_t bank_five)
+{
+    fixture image = {0};
+    const uint8_t bank_one = 0x51, metadata = 0xa5;
+    append(&image, "RIFF\0\0\0\0Ams!", 12);
+    chunk(&image, "cb05", &bank_five, 1);
+    chunk(&image, "cb00", code->bytes, code->size);
+    chunk(&image, "cb01", &bank_one, 1);
+    chunk(&image, "JUNK", &metadata, 1);
+    put_little32(image.bytes + 4, (uint32_t)(image.size - 8));
+    return image;
+}
+
 static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
 {
     fixture code = {0};
@@ -129,15 +148,119 @@ static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
     };
     append(&code, read_pad, sizeof(read_pad));
 
-    fixture image = {0};
-    const uint8_t bank_one = 0x51, metadata = 0xa5;
-    append(&image, "RIFF\0\0\0\0Ams!", 12);
-    chunk(&image, "cb05", &bank_five, 1);
-    chunk(&image, "cb00", code.bytes, code.size);
-    chunk(&image, "cb01", &bank_one, 1);
-    chunk(&image, "JUNK", &metadata, 1);
-    put_little32(image.bytes + 4, (uint32_t)(image.size - 8));
-    return image;
+    return wrap_cartridge(&code, bank_five);
+}
+
+static void store_byte(fixture *code, uint16_t address, uint8_t value)
+{
+    const uint8_t instructions[] = {
+        0x3e, value, 0x32, (uint8_t)address, (uint8_t)(address >> 8)
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+static void copy_byte(fixture *code, uint16_t source, uint16_t destination)
+{
+    const uint8_t instructions[] = {
+        0x3a, (uint8_t)source, (uint8_t)(source >> 8),
+        0x32, (uint8_t)destination, (uint8_t)(destination >> 8)
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+static void read_matrix(fixture *code, uint8_t row, uint16_t destination)
+{
+    out_byte(code, 0xf6, 0x40 | row);
+    const uint8_t instructions[] = {
+        0x01, 0, 0xf4, 0xed, 0x78, /* LD BC,&F400; IN A,(C) */
+        0x32, (uint8_t)destination, (uint8_t)(destination >> 8)
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+static fixture make_asic_cartridge(uint8_t target)
+{
+    fixture code = {0};
+    static const uint8_t zeros[256] = {0};
+    const uint8_t start[] = {0xf3, 0xc3, 0x00, 0x01}; /* DI; JP &0100 */
+    append(&code, start, sizeof(start));
+    append(&code, zeros, 0x38 - code.size);
+    const uint8_t push_af = 0xf5;
+    append(&code, &push_af, 1);
+    store_byte(&code, 0x6400, 0xf0); /* IRQ handler: pen 0 becomes bright red */
+    store_byte(&code, 0x6401, 0x00);
+    const uint8_t reti[] = {0xf1, 0xfb, 0xed, 0x4d}; /* POP AF; EI; RETI */
+    append(&code, reti, sizeof(reti));
+    append(&code, zeros, 0x100 - code.size);
+
+    const uint8_t initial[] = {0x31, 0x00, 0xbf, 0xed, 0x56}; /* SP=&BF00; IM 1 */
+    append(&code, initial, sizeof(initial));
+    out_byte(&code, 0x7f, 0xb8); /* Locked: ordinary MRER, no ASIC page */
+    store_byte(&code, 0x6400, 0x6a);
+    copy_byte(&code, 0x6400, LOCKED_RAM);
+
+    const uint8_t unlock[] = {
+        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0xee
+    };
+    for (size_t i = 0; i < sizeof(unlock); ++i)
+        out_byte(&code, 0xbc, unlock[i]);
+    out_byte(&code, 0x7f, 0xb8);
+    copy_byte(&code, 0x6400, FRESH_PALETTE);
+    store_byte(&code, 0x6400, 0xa3); /* Pen 0 RGB AA 99 33 */
+    store_byte(&code, 0x6401, 0x09);
+    out_byte(&code, 0x7f, 0xa0);
+    copy_byte(&code, 0x6400, UNMAPPED_RAM);
+    out_byte(&code, 0x7f, 0xb8);
+    copy_byte(&code, 0x6400, REMAPPED_PALETTE);
+
+    store_byte(&code, 0x6423, 0x0f); /* Sprite pen 1 green */
+    store_byte(&code, 0x6424, 0x0f); /* Sprite pen 2 blue */
+    store_byte(&code, 0x4000, 1);    /* Sprite 0, leading texel */
+    store_byte(&code, 0x6002, 12);
+    store_byte(&code, 0x6004, 9);    /* 2× horizontal, 1× vertical */
+    store_byte(&code, 0x4100, 2);    /* Sprite 1, overlapping at rest */
+    store_byte(&code, 0x6008, 24);
+    store_byte(&code, 0x600a, 12);
+    store_byte(&code, 0x600c, 5);
+    store_byte(&code, 0x4201, 2);    /* Sprite 2, visible second texel */
+    store_byte(&code, 0x6010, 0xff);
+    store_byte(&code, 0x6011, 3);    /* X = -1 in the ASIC coordinate field */
+    store_byte(&code, 0x6012, 12);
+    store_byte(&code, 0x6014, 5);
+
+    out_byte(&code, 0x7f, 0x82);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+    crtc_write(&code, 4, 38);
+    crtc_write(&code, 7, 30);
+    crtc_write(&code, 9, 7);
+    crtc_write(&code, 12, 0x30);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    out_byte(&code, 0xf7, 0x82);
+    ay_select(&code, 14);
+    out_byte(&code, 0xf7, 0x92);
+    const uint8_t wait_vsync[] = {
+        0x01, 0x00, 0xf5, /* PPI port B */
+        0xed, 0x78, 0xe6, 1, 0x28, 0xfa /* IN A,(C); AND 1; JR Z back */
+    };
+    append(&code, wait_vsync, sizeof(wait_vsync));
+    store_byte(&code, 0x6800, target);
+    const uint8_t enable_irq = 0xfb;
+    append(&code, &enable_irq, 1);
+    const uint16_t poll = (uint16_t)code.size;
+    read_matrix(&code, 9, PAD_READBACK);
+    const uint8_t move_sprite[] = {
+        0xe6, 4, 0x3e, 24, 0x20, 2, 0x3e, 40, 0x32, 0x00, 0x60
+    }; /* AND 4; LD A,24; JR NZ,+2; LD A,40; LD (&6000),A */
+    append(&code, move_sprite, sizeof(move_sprite));
+    read_matrix(&code, 6, PAD2_READBACK);
+    read_matrix(&code, 3, PAUSE_READBACK);
+    const uint8_t loop[] = {0xc3, (uint8_t)poll, (uint8_t)(poll >> 8)};
+    append(&code, loop, sizeof(loop));
+    return wrap_cartridge(&code, 0);
 }
 
 static gx4000 *boot(const fixture *image)
@@ -332,6 +455,92 @@ static void av_test(void)
     gx4000_destroy(partitioned);
 }
 
+static void expect_pixel(const gx4000_frame *frame, unsigned x, unsigned y,
+                         uint8_t r, uint8_t g, uint8_t b)
+{
+    const uint8_t *rgb = frame->rgb + y * frame->stride + x * 3;
+    if (rgb[0] != r || rgb[1] != g || rgb[2] != b) {
+        fprintf(stderr, "pixel (%u,%u) got %02x%02x%02x, expected %02x%02x%02x\n",
+                x, y, (unsigned)rgb[0], (unsigned)rgb[1], (unsigned)rgb[2],
+                (unsigned)r, (unsigned)g, (unsigned)b);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static void expect_switches(gx4000 *machine, uint8_t p1, uint8_t p2, bool pause,
+                            uint8_t row9, uint8_t row6, uint8_t row3)
+{
+    const uint64_t now = gx4000_diagnostic_ticks(machine);
+    gx4000_set_input(machine, p1, p2, pause);
+    CHECK(gx4000_advance(machine, 1024));
+    CHECK(gx4000_diagnostic_ticks(machine) == now + 1024);
+    CHECK(gx4000_diagnostic_ram(machine, PAD_READBACK) == row9);
+    CHECK(gx4000_diagnostic_ram(machine, PAD2_READBACK) == row6);
+    CHECK(gx4000_diagnostic_ram(machine, PAUSE_READBACK) == row3);
+}
+
+static void expect_irq(gx4000 *machine, const gx4000_frame *frame, unsigned target)
+{
+    const gx4000_raster_irq irq = gx4000_diagnostic_irq(machine);
+    const uint64_t expected_offset = 256u * target + 184u;
+    if (irq.asserted != irq.frame_start + expected_offset ||
+        irq.line != target || irq.character != 46) {
+        fprintf(stderr, "raster IRQ leading edge: target=%u got line=%u character=%u offset=%llu\n",
+                target, irq.line, irq.character,
+                (unsigned long long)(irq.asserted - irq.frame_start));
+        exit(EXIT_FAILURE);
+    }
+    CHECK(irq.acknowledged > irq.asserted);
+    CHECK(irq.acknowledged < irq.frame_start + 256u * (target + 1));
+    expect_pixel(frame, 0, target, 170, 153, 51);
+    expect_pixel(frame, 639, target, 170, 153, 51);
+    expect_pixel(frame, 0, target + 1, 255, 0, 0);
+    expect_pixel(frame, 639, target + 1, 255, 0, 0);
+    printf("PRI %u: HSYNC at frame offset %llu, CPU ack after %llu ticks, color from line %u\n",
+           target, (unsigned long long)expected_offset,
+           (unsigned long long)(irq.acknowledged - irq.asserted), target + 1);
+}
+
+static void asic_test(void)
+{
+    const fixture first = make_asic_cartridge(22), second = make_asic_cartridge(23);
+    gx4000 *machine = boot(&first);
+    gx4000_frame frame;
+    first_frame(machine, &frame);
+    expect_irq(machine, &frame, 22);
+    CHECK(gx4000_diagnostic_ram(machine, LOCKED_RAM) == 0x6a);
+    CHECK(gx4000_diagnostic_ram(machine, FRESH_PALETTE) == 0);
+    CHECK(gx4000_diagnostic_ram(machine, UNMAPPED_RAM) == 0x6a);
+    CHECK(gx4000_diagnostic_ram(machine, REMAPPED_PALETTE) == 0xa3);
+    expect_pixel(&frame, 0, 12, 0, 0, 255);    /* Clipped sprite 2 */
+    expect_pixel(&frame, 24, 12, 0, 255, 0);  /* Sprite 0 over sprite 1 */
+    expect_pixel(&frame, 25, 12, 0, 255, 0);  /* Double-width first texel */
+    expect_pixel(&frame, 26, 12, 170, 153, 51); /* Transparent second texel */
+    expect_pixel(&frame, 24, 13, 170, 153, 51); /* Single-height first row */
+
+    expect_switches(machine, 0, 0, false, 0xff, 0xff, 0xff);
+    static const uint8_t buttons[] = {
+        GX4000_PAD_UP, GX4000_PAD_DOWN, GX4000_PAD_LEFT,
+        GX4000_PAD_RIGHT, GX4000_PAD_FIRE_1, GX4000_PAD_FIRE_2
+    };
+    static const uint8_t active_low[] = {0xfe, 0xfd, 0xfb, 0xf7, 0xef, 0xdf};
+    for (size_t i = 0; i < sizeof(buttons); ++i) {
+        expect_switches(machine, buttons[i], 0, false, active_low[i], 0xff, 0xff);
+        expect_switches(machine, 0, buttons[i], false, 0xff, active_low[i], 0xff);
+    }
+    expect_switches(machine, 0, 0, true, 0xff, 0xff, 0xf7);
+    expect_switches(machine, GX4000_PAD_LEFT, 0, false, 0xfb, 0xff, 0xff);
+    CHECK(gx4000_advance(machine, 2 * PAL_FRAME_TICKS));
+    CHECK(gx4000_get_frame(machine, &frame));
+    expect_pixel(&frame, 24, 12, 0, 0, 255); /* Second sprite exposed */
+    expect_pixel(&frame, 40, 12, 0, 255, 0); /* First sprite moved */
+
+    CHECK(gx4000_load(machine, second.bytes, second.size) == GX4000_OK);
+    first_frame(machine, &frame);
+    expect_irq(machine, &frame, 23);
+    gx4000_destroy(machine);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -341,6 +550,8 @@ int main(int argc, char **argv)
         refusal_test();
     else if (strcmp(argv[1], "av") == 0)
         av_test();
+    else if (strcmp(argv[1], "asic") == 0)
+        asic_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;

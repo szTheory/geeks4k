@@ -53,6 +53,9 @@ bool gx4000_advance(gx4000 *machine, uint32_t ticks);
 /* Digital port 1, held until changed or cold reset. */
 void gx4000_set_pad(gx4000 *machine, uint8_t buttons);
 
+/* The console Pause switch is visible to the guest. It does not stop time. */
+void gx4000_set_input(gx4000 *machine, uint8_t pad1, uint8_t pad2, bool pause);
+
 /* Advances the same ticks and copies newly produced mono signed PCM. On
  * insufficient capacity or no loaded cart, returns false without advancing.
  * The caller supplies the output count. PCM may be null for zero samples. */
