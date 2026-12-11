@@ -24,7 +24,8 @@ enum {
     LOCKED_RAM = 0x9005,
     FRESH_PALETTE = 0x9006,
     UNMAPPED_RAM = 0x9007,
-    REMAPPED_PALETTE = 0x9008
+    REMAPPED_PALETTE = 0x9008,
+    INTERRUPT_COUNT = 0x9009
 };
 
 typedef struct {
@@ -200,6 +201,13 @@ static fixture make_asic_cartridge(uint8_t target, bool markers)
     append(&code, &push_af, 1);
     store_byte(&code, 0x6400, 0xf0); /* IRQ handler: pen 0 becomes bright red */
     store_byte(&code, 0x6401, 0x00);
+    if (target == 0) {
+        const uint8_t count[] = {
+            0x3a, INTERRUPT_COUNT & 255, INTERRUPT_COUNT >> 8, /* LD A,(count) */
+            0x3c, 0x32, INTERRUPT_COUNT & 255, INTERRUPT_COUNT >> 8 /* INC A; LD (count),A */
+        };
+        append(&code, count, sizeof(count));
+    }
     const uint8_t reti[] = {0xf1, 0xfb, 0xed, 0x4d}; /* POP AF; EI; RETI */
     append(&code, reti, sizeof(reti));
     append(&code, zeros, 0x100 - code.size);
@@ -266,6 +274,7 @@ static fixture make_asic_cartridge(uint8_t target, bool markers)
         0xed, 0x78, 0xe6, 1, 0x28, 0xfa /* IN A,(C); AND 1; JR Z back */
     };
     append(&code, wait_vsync, sizeof(wait_vsync));
+    out_byte(&code, 0x7f, 0x92); /* Clear any pending legacy IRQ and reset its divider. */
     store_byte(&code, 0x6800, target);
     const uint8_t enable_irq = 0xfb;
     append(&code, &enable_irq, 1);
@@ -568,6 +577,28 @@ static void asic_test(void)
     gx4000_destroy(machine);
 }
 
+static void legacy_irq_test(void)
+{
+    const fixture image = make_asic_cartridge(0, false);
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    first_frame(machine, &frame);
+    const gx4000_raster_irq before = gx4000_diagnostic_irq(machine);
+    /* VSYNC starts on line 240. Its second falling HSYNC is on line 241.
+     * The next 52 falling edges end on line 293, at character 46 + 14. */
+    CHECK(before.line == 293 && before.character == 60);
+    CHECK(before.asserted == before.frame_start + 293u * 256 + 60u * 4);
+    CHECK(before.acknowledged > before.asserted);
+    const uint8_t count = gx4000_diagnostic_ram(machine, INTERRUPT_COUNT);
+    CHECK(count != 0);
+    CHECK(gx4000_advance(machine, 35u * 256));
+    const gx4000_raster_irq after = gx4000_diagnostic_irq(machine);
+    CHECK(after.line == 33 && after.character == 60);
+    CHECK(after.asserted - before.asserted == 52u * 256);
+    CHECK(gx4000_diagnostic_ram(machine, INTERRUPT_COUNT) == count + 1);
+    gx4000_destroy(machine);
+}
+
 static void emit(const fixture *image, const char *path)
 {
     FILE *file = fopen(path, "wb");
@@ -598,6 +629,8 @@ int main(int argc, char **argv)
         av_test();
     else if (strcmp(argv[1], "asic") == 0)
         asic_test();
+    else if (strcmp(argv[1], "legacy-irq") == 0)
+        legacy_irq_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;

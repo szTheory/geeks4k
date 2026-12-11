@@ -9,6 +9,11 @@ geeks4k is a portable-C emulator project for the Amstrad GX4000.
 - Prioritize a qualified libfuturo route from the first usable machine slice.
   Keep libretro as the first owner-play route on RetroArch and ES-DE. Record
   exact artifacts and evidence for each host.
+- The owner runs Steam Deck playtests at milestone handoffs and supplies
+  feedback. Develop and verify locally with authored homebrew or other
+  rights-cleared fixtures. Keep Deck access, commercial cartridge selection,
+  and owner playtest results out of implementation acceptance gates. Hand off
+  the locally verified artifact with quick test instructions and known limits.
 - Prefer a small release-ready vertical slice and early user feedback. Cover
   success, failure and boundary behavior. Use deterministic properties,
   meaningful mutation checks and independent references where they reveal bugs.

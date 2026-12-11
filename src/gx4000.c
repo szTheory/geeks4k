@@ -27,6 +27,7 @@ typedef struct {
     unsigned select;
     unsigned column;
     unsigned line;
+    unsigned hsync_remaining;
     unsigned start;
     unsigned front;
     uint64_t frame_number;
@@ -60,6 +61,8 @@ typedef struct {
     uint8_t video_mode;
     uint8_t pen;
     gx4000_asic asic;
+    unsigned irq_scanlines;
+    unsigned irq_vsync_delay;
     gx4000_crtc crtc;
     gx4000_psg psg;
     gx4000_ppi ppi;
@@ -146,8 +149,10 @@ static void gate_array_write(gx4000_hardware *hw, uint8_t value)
         hw->video_mode = value & 3;
         hw->lower_rom = (value & 4) == 0;
         hw->upper_rom = (value & 8) == 0;
-        if ((value & 0x10) != 0)
+        if ((value & 0x10) != 0) {
             hw->asic.raster_pending = false;
+            hw->irq_scanlines = 0;
+        }
         break;
     }
 }
@@ -310,6 +315,31 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
     }
 }
 
+static void raise_raster_irq(gx4000_hardware *hw)
+{
+    const gx4000_crtc *crtc = &hw->crtc;
+    if (!hw->asic.raster_pending) {
+        hw->asic.raster_pending = true;
+        hw->raster_irq = (gx4000_raster_irq){
+            crtc->frame_start, hw->ticks, 0, crtc->line, crtc->column
+        };
+    }
+}
+
+static void clock_irq_divider(gx4000_hardware *hw)
+{
+    ++hw->irq_scanlines;
+    bool due = hw->irq_scanlines == 52;
+    if (hw->irq_vsync_delay != 0 && --hw->irq_vsync_delay == 0) {
+        due |= hw->irq_scanlines >= 32;
+        hw->irq_scanlines = 0;
+    } else if (due) {
+        hw->irq_scanlines = 0;
+    }
+    if (due && hw->asic.pri == 0)
+        raise_raster_irq(hw);
+}
+
 static void clock_crtc(gx4000_hardware *hw)
 {
     gx4000_crtc *crtc = &hw->crtc;
@@ -319,31 +349,31 @@ static void clock_crtc(gx4000_hardware *hw)
     if (crtc->drawing && crtc->column < GX4000_VIDEO_WIDTH / 16 &&
         crtc->line < GX4000_VIDEO_HEIGHT)
         draw_character(hw, character_height);
-    ++crtc->column;
-    if (crtc->column == crtc->reg[2] && crtc->column <= crtc->reg[0] &&
-        hw->asic.pri != 0 && crtc->line == hw->asic.pri) {
-        hw->asic.raster_pending = true;
-        hw->raster_irq = (gx4000_raster_irq){
-            crtc->frame_start, hw->ticks, 0, crtc->line, crtc->column
-        };
+    if (++crtc->column > crtc->reg[0]) {
+        crtc->column = 0;
+        if (++crtc->line >= frame_height) {
+            crtc->line = 0;
+            crtc->frame_start = hw->ticks;
+            if (crtc->drawing) {
+                crtc->front ^= 1;
+                ++crtc->frame_number;
+            }
+            crtc->drawing = crtc->reg[1] != 0 && (crtc->reg[6] & 127) != 0;
+            crtc->start = ((crtc->reg[12] & 63) << 8) | crtc->reg[13];
+            if (crtc->drawing)
+                memset(crtc->pixels[crtc->front ^ 1u], 0, FRAME_BYTES);
+        }
+        if (crtc->line == (crtc->reg[7] & 127) * character_height)
+            hw->irq_vsync_delay = 2;
     }
-    if (crtc->column <= crtc->reg[0])
-        return;
-
-    crtc->column = 0;
-    if (++crtc->line < frame_height)
-        return;
-
-    crtc->line = 0;
-    crtc->frame_start = hw->ticks;
-    if (crtc->drawing) {
-        crtc->front ^= 1;
-        ++crtc->frame_number;
+    if (crtc->hsync_remaining != 0 && --crtc->hsync_remaining == 0)
+        clock_irq_divider(hw);
+    if (crtc->hsync_remaining == 0 && crtc->column == crtc->reg[2]) {
+        const unsigned width = crtc->reg[3] & 15;
+        crtc->hsync_remaining = width == 0 ? 16 : width;
+        if (hw->asic.pri != 0 && crtc->line == hw->asic.pri)
+            raise_raster_irq(hw);
     }
-    crtc->drawing = crtc->reg[1] != 0 && (crtc->reg[6] & 127) != 0;
-    crtc->start = ((crtc->reg[12] & 63) << 8) | crtc->reg[13];
-    if (crtc->drawing)
-        memset(crtc->pixels[crtc->front ^ 1u], 0, FRAME_BYTES);
 }
 
 static void clock_cpu(gx4000 *machine)
@@ -370,6 +400,7 @@ static void clock_cpu(gx4000 *machine)
         const uint8_t vector = (hw->asic.ivr & 0xf8) | 6;
         Z80_SET_DATA(pins, vector);
         hw->asic.raster_pending = false;
+        hw->irq_scanlines &= 31;
         hw->asic.raster_acknowledged = true;
         hw->raster_irq.acknowledged = hw->ticks;
     } else if ((pins & (Z80_IORQ | Z80_WR)) == (Z80_IORQ | Z80_WR)) {
