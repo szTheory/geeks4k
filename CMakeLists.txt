@@ -1,0 +1,26 @@
+cmake_minimum_required(VERSION 3.20)
+project(geeks4k LANGUAGES C)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_C_STANDARD_REQUIRED ON)
+set(CMAKE_C_EXTENSIONS OFF)
+
+add_library(geeks4k_machine STATIC src/gx4000.c src/cpr.c)
+target_include_directories(geeks4k_machine PUBLIC include)
+set_target_properties(geeks4k_machine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(cartridge_diagnostic tests/cartridge_diagnostic.c)
+    target_link_libraries(cartridge_diagnostic PRIVATE geeks4k_machine)
+    target_include_directories(cartridge_diagnostic PRIVATE src)
+    add_test(NAME gx4000_boot COMMAND cartridge_diagnostic boot)
+    add_test(NAME gx4000_cpr_refusal COMMAND cartridge_diagnostic refusal)
+endif()
+
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(geeks4k_machine PRIVATE -Wall -Wextra)
+    if(BUILD_TESTING)
+        target_compile_options(cartridge_diagnostic PRIVATE -Wall -Wextra)
+    endif()
+endif()
