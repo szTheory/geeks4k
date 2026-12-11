@@ -19,7 +19,14 @@ enum {
     GX4000_TICK_RATE = 4000000,
     GX4000_VIDEO_WIDTH = 640,
     GX4000_VIDEO_HEIGHT = 200,
-    GX4000_RGB_STRIDE = GX4000_VIDEO_WIDTH * 3
+    GX4000_RGB_STRIDE = GX4000_VIDEO_WIDTH * 3,
+    GX4000_AUDIO_RATE = 48000,
+    GX4000_PAD_UP = 1 << 0,
+    GX4000_PAD_DOWN = 1 << 1,
+    GX4000_PAD_LEFT = 1 << 2,
+    GX4000_PAD_RIGHT = 1 << 3,
+    GX4000_PAD_FIRE_1 = 1 << 4,
+    GX4000_PAD_FIRE_2 = 1 << 5
 };
 
 typedef struct {
@@ -42,6 +49,15 @@ bool gx4000_reset(gx4000 *machine);
 
 /* Advances exactly ticks when a cart is loaded, including zero work. */
 bool gx4000_advance(gx4000 *machine, uint32_t ticks);
+
+/* Digital port 1, held until changed or cold reset. */
+void gx4000_set_pad(gx4000 *machine, uint8_t buttons);
+
+/* Advances the same ticks and copies newly produced mono signed PCM. On
+ * insufficient capacity or no loaded cart, returns false without advancing.
+ * The caller supplies the output count. PCM may be null for zero samples. */
+bool gx4000_advance_audio(gx4000 *machine, uint32_t ticks, int16_t *pcm,
+                          size_t capacity, size_t *written);
 
 /* Packed RGB24, one row per stride bytes. Borrow until next machine call
  * that can change state. A false return means no completed frame. */

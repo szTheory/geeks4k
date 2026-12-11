@@ -34,6 +34,20 @@ typedef struct {
 } gx4000_crtc;
 
 typedef struct {
+    uint8_t reg[16];
+    uint8_t selected;
+    uint16_t tone_counter[3];
+    bool tone_high[3];
+    uint32_t sample_phase;
+} gx4000_psg;
+
+typedef struct {
+    uint8_t a;
+    uint8_t c;
+    uint8_t control;
+} gx4000_ppi;
+
+typedef struct {
     z80_t cpu;
     uint64_t pins;
     uint64_t ticks;
@@ -45,6 +59,9 @@ typedef struct {
     uint8_t pen;
     uint32_t ink[17];
     gx4000_crtc crtc;
+    gx4000_psg psg;
+    gx4000_ppi ppi;
+    uint8_t pad;
     size_t fetched;
     gx4000_fetch trace[GX4000_TRACE_LENGTH];
 } gx4000_hardware;
@@ -76,6 +93,7 @@ bool gx4000_reset(gx4000 *machine)
     hw->lower_rom = true;
     hw->upper_rom = true;
     hw->upper_bank = 1;
+    hw->ppi.control = 0x92; /* A and B input, C output on ASIC reset */
     hw->pins = z80_init(&hw->cpu);
     return true;
 }
@@ -119,12 +137,83 @@ static void gate_array_write(gx4000_hardware *hw, uint8_t value)
     }
 }
 
+static void ppi_drive_psg(gx4000_hardware *hw)
+{
+    gx4000_ppi *ppi = &hw->ppi;
+    gx4000_psg *psg = &hw->psg;
+    const uint8_t value = (ppi->control & 0x10) != 0 ? 0xff : ppi->a;
+    if ((ppi->control & 8) != 0)
+        return;
+    switch (ppi->c >> 6) {
+    case 2:
+        psg->reg[psg->selected] = value;
+        break;
+    case 3:
+        psg->selected = value & 15;
+        break;
+    }
+}
+
+static void ppi_write(gx4000_hardware *hw, unsigned reg, uint8_t value)
+{
+    gx4000_ppi *ppi = &hw->ppi;
+    switch (reg) {
+    case 0:
+        ppi->a = value;
+        break;
+    case 2:
+        ppi->c = value;
+        break;
+    case 3:
+        if ((value & 0x80) != 0) {
+            ppi->control = value;
+        } else {
+            const unsigned bit = 1u << ((value >> 1) & 7);
+            if ((value & 1) != 0)
+                ppi->c |= bit;
+            else
+                ppi->c &= (uint8_t)~bit;
+        }
+        break;
+    default:
+        return;
+    }
+    ppi_drive_psg(hw);
+}
+
+static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
+{
+    const gx4000_ppi *ppi = &hw->ppi;
+    const gx4000_psg *psg = &hw->psg;
+    if (reg == 2)
+        return ppi->c;
+    if (reg == 0) {
+        if ((ppi->control & 0x10) == 0)
+            return ppi->a;
+        if ((ppi->control & 8) == 0 && (ppi->c >> 6) == 1) {
+            if (psg->selected == 14 && (psg->reg[7] & 0x40) == 0)
+                return (ppi->c & 15) == 9 ? (uint8_t)~hw->pad : 0xff;
+            return psg->reg[psg->selected];
+        }
+    }
+    return 0xff;
+}
+
+static uint8_t port_read(const gx4000_hardware *hw, uint16_t port)
+{
+    if ((port & 0x0800) == 0)
+        return ppi_read(hw, (port >> 8) & 3);
+    return 0xff;
+}
+
 static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
 {
     if ((port & 0xc000) == 0x4000)
         gate_array_write(hw, value);
     if ((port & 0x2000) == 0)
         hw->upper_bank = value >= 128 ? value & 31 : 1;
+    if ((port & 0x0800) == 0)
+        ppi_write(hw, (port >> 8) & 3, value);
     if ((port & 0x4000) != 0)
         return;
 
@@ -228,6 +317,9 @@ static void clock_cpu(gx4000 *machine)
         hw->ram[address] = Z80_GET_DATA(pins);
     } else if ((pins & (Z80_IORQ | Z80_WR)) == (Z80_IORQ | Z80_WR)) {
         port_write(hw, address, Z80_GET_DATA(pins));
+    } else if ((pins & (Z80_IORQ | Z80_RD)) == (Z80_IORQ | Z80_RD)) {
+        const uint8_t data = port_read(hw, address);
+        Z80_SET_DATA(pins, data);
     } else if ((pins & Z80_IORQ) != 0) {
         Z80_SET_DATA(pins, 0xff);
     }
@@ -235,18 +327,79 @@ static void clock_cpu(gx4000 *machine)
     hw->pins = pins;
 }
 
-bool gx4000_advance(gx4000 *machine, uint32_t ticks)
+static void clock_psg_tones(gx4000_psg *psg)
 {
-    if (machine->cart == NULL)
-        return false;
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        const unsigned period = psg->reg[channel * 2] |
+                                ((psg->reg[channel * 2 + 1] & 15) << 8);
+        if (++psg->tone_counter[channel] >= (period == 0 ? 1 : period)) {
+            psg->tone_counter[channel] = 0;
+            psg->tone_high[channel] = !psg->tone_high[channel];
+        }
+    }
+}
 
+static int16_t psg_sample(const gx4000_psg *psg)
+{
+    /* Fixed-level tone only. A disabled tone contributes no AC signal. */
+    static const int16_t level[16] = {
+        0, 24, 36, 53, 77, 112, 164, 240,
+        350, 510, 745, 1088, 1587, 2316, 3379, 4930
+    };
+    int mix = 0;
+    for (unsigned channel = 0; channel < 3; ++channel) {
+        if ((psg->reg[7] & (1u << channel)) == 0 &&
+            (psg->reg[8 + channel] & 16) == 0) {
+            const int amplitude = level[psg->reg[8 + channel] & 15];
+            mix += psg->tone_high[channel] ? amplitude : -amplitude;
+        }
+    }
+    return (int16_t)mix;
+}
+
+static void advance(gx4000 *machine, uint32_t ticks, int16_t *pcm)
+{
     gx4000_hardware *hw = &machine->hw;
     for (uint32_t i = 0; i < ticks; ++i) {
         clock_cpu(machine);
         ++hw->ticks;
         if ((hw->ticks & 3) == 0)
             clock_crtc(hw);
+        /* The PSG clocks at 1 MHz and checks the tone periods every 8 clocks. */
+        if ((hw->ticks & 31) == 0)
+            clock_psg_tones(&hw->psg);
+        hw->psg.sample_phase += GX4000_AUDIO_RATE;
+        if (hw->psg.sample_phase >= GX4000_TICK_RATE) {
+            hw->psg.sample_phase -= GX4000_TICK_RATE;
+            if (pcm != NULL)
+                *pcm++ = psg_sample(&hw->psg);
+        }
     }
+}
+
+bool gx4000_advance(gx4000 *machine, uint32_t ticks)
+{
+    if (machine->cart == NULL)
+        return false;
+    advance(machine, ticks, NULL);
+    return true;
+}
+
+void gx4000_set_pad(gx4000 *machine, uint8_t buttons)
+{
+    machine->hw.pad = buttons & 0x3f;
+}
+
+bool gx4000_advance_audio(gx4000 *machine, uint32_t ticks, int16_t *pcm,
+                          size_t capacity, size_t *written)
+{
+    const uint64_t needed = (machine->hw.psg.sample_phase +
+                            (uint64_t)ticks * GX4000_AUDIO_RATE) / GX4000_TICK_RATE;
+    if (machine->cart == NULL || written == NULL ||
+        needed > capacity || (needed != 0 && pcm == NULL))
+        return false;
+    advance(machine, ticks, pcm);
+    *written = (size_t)needed;
     return true;
 }
 

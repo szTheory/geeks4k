@@ -12,9 +12,13 @@ permissions:
 jobs:
   private-paths:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/check-public-tree.sh --history HEAD
+      - name: Build and run cartridge diagnostics
+        if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+        run: tools/check.sh

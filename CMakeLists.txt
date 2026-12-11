@@ -16,6 +16,7 @@ if(BUILD_TESTING)
     target_include_directories(cartridge_diagnostic PRIVATE src)
     add_test(NAME gx4000_boot COMMAND cartridge_diagnostic boot)
     add_test(NAME gx4000_cpr_refusal COMMAND cartridge_diagnostic refusal)
+    add_test(NAME gx4000_av COMMAND cartridge_diagnostic av)
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")

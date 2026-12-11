@@ -17,7 +17,8 @@ enum {
     FIXTURE_CAPACITY = 512,
     PAL_FRAME_TICKS = 64 * 312 * 4,
     FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
-    READBACK = 0x9000
+    READBACK = 0x9000,
+    PAD_READBACK = 0x9002
 };
 
 typedef struct {
@@ -70,6 +71,21 @@ static void out_byte(fixture *code, uint8_t high_port, uint8_t value)
     append(code, instructions, sizeof(instructions));
 }
 
+static void ay_select(fixture *code, uint8_t reg)
+{
+    out_byte(code, 0xf4, reg);
+    out_byte(code, 0xf6, 0xc0);
+    out_byte(code, 0xf6, 0);
+}
+
+static void ay_write(fixture *code, uint8_t reg, uint8_t value)
+{
+    ay_select(code, reg);
+    out_byte(code, 0xf4, value);
+    out_byte(code, 0xf6, 0x80);
+    out_byte(code, 0xf6, 0);
+}
+
 static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
 {
     fixture code = {0};
@@ -97,8 +113,21 @@ static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
     crtc_write(&code, 12, 0x30); /* Video at &C000 */
     crtc_write(&code, 1, 40);    /* 640 mode-2 visible dots */
     crtc_write(&code, 6, 25);    /* 200 displayed scanlines */
-    const uint8_t halt = 0x76;
-    append(&code, &halt, 1);
+    out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output */
+    ay_write(&code, 0, 125);    /* 1 MHz / (16 * 125) = 500 Hz */
+    ay_write(&code, 7, 0x3e);   /* Tone A only, noise off, port A input */
+    ay_write(&code, 8, 15);     /* Fixed maximum volume on A */
+    ay_select(&code, 14);       /* AY port A, the switch matrix */
+    out_byte(&code, 0xf7, 0x92); /* PPI A input */
+    out_byte(&code, 0xf6, 0x49); /* AY read, keyboard row 9 */
+    const uint16_t poll = (uint16_t)code.size;
+    const uint8_t read_pad[] = {
+        0x01, 0x00, 0xf4,                        /* LD BC,&F400 */
+        0xed, 0x78,                              /* IN A,(C) */
+        0x32, PAD_READBACK & 255, PAD_READBACK >> 8, /* LD (&9002),A */
+        0xc3, (uint8_t)poll, (uint8_t)(poll >> 8)  /* JP poll */
+    };
+    append(&code, read_pad, sizeof(read_pad));
 
     fixture image = {0};
     const uint8_t bank_one = 0x51, metadata = 0xa5;
@@ -248,6 +277,61 @@ static void refusal_test(void)
     gx4000_destroy(machine);
 }
 
+static void av_test(void)
+{
+    enum { TICKS = 200000, SAMPLES = 2400 };
+    const fixture image = make_cartridge(0xb5, 0x80);
+    int16_t first[SAMPLES], second[SAMPLES];
+    gx4000 *whole = boot(&image), *partitioned = boot(&image);
+    gx4000_set_pad(whole, GX4000_PAD_LEFT);
+    gx4000_set_pad(partitioned, GX4000_PAD_LEFT);
+
+    size_t count = 0;
+    CHECK(gx4000_advance_audio(whole, 0, NULL, 0, &count) && count == 0);
+    CHECK(!gx4000_advance_audio(whole, TICKS, first, SAMPLES - 1, &count));
+    CHECK(gx4000_diagnostic_ticks(whole) == 0);
+    CHECK(gx4000_advance_audio(whole, TICKS, first, SAMPLES, &count));
+    CHECK(count == SAMPLES);
+    size_t used = 0;
+    const uint32_t partitions[] = {83, 1, 15031, 65001, TICKS - 80116};
+    for (size_t i = 0; i < sizeof(partitions) / sizeof(*partitions); ++i) {
+        CHECK(gx4000_advance_audio(partitioned, partitions[i], second + used,
+                                   SAMPLES - used, &count));
+        used += count;
+        if (i == 2)
+            refusals(partitioned, &image);
+    }
+
+    CHECK(used == SAMPLES && memcmp(first, second, sizeof(first)) == 0);
+    CHECK(gx4000_diagnostic_ticks(whole) == TICKS);
+    CHECK(gx4000_diagnostic_ticks(partitioned) == TICKS);
+    CHECK(gx4000_diagnostic_ram(whole, PAD_READBACK) == 0xfb);
+    CHECK(gx4000_diagnostic_ram(partitioned, PAD_READBACK) == 0xfb);
+    gx4000_fetch a[GX4000_TRACE_LENGTH], b[GX4000_TRACE_LENGTH];
+    CHECK(gx4000_diagnostic_fetches(whole, a) == GX4000_TRACE_LENGTH);
+    CHECK(gx4000_diagnostic_fetches(partitioned, b) == GX4000_TRACE_LENGTH);
+    same_trace(a, b, GX4000_TRACE_LENGTH);
+    gx4000_frame left, right;
+    CHECK(gx4000_get_frame(whole, &left) && gx4000_get_frame(partitioned, &right));
+    CHECK(left.number == right.number);
+    CHECK(memcmp(left.rgb, right.rgb, left.stride * left.height) == 0);
+
+    /* A 20 ms settled window has 20 sign changes at 500 Hz. */
+    unsigned transitions = 0;
+    for (unsigned i = 481; i <= 1440; ++i) {
+        CHECK(first[i] == -4930 || first[i] == 4930);
+        if ((first[i] < 0) != (first[i - 1] < 0))
+            ++transitions;
+    }
+    CHECK(transitions == 20);
+    gx4000_set_pad(whole, 0);
+    CHECK(gx4000_advance(whole, 200));
+    CHECK(gx4000_diagnostic_ram(whole, PAD_READBACK) == 0xff);
+    printf("active-low pad and inferred 500 Hz tone verified; %zu partitioned samples agree\n", used);
+    gx4000_destroy(whole);
+    gx4000_destroy(partitioned);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -255,6 +339,8 @@ int main(int argc, char **argv)
         boot_test();
     else if (strcmp(argv[1], "refusal") == 0)
         refusal_test();
+    else if (strcmp(argv[1], "av") == 0)
+        av_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;
