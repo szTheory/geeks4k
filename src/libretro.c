@@ -23,6 +23,21 @@ static bool pad_enabled[2] = {true, true};
 static gx4000 *machine;
 static uint32_t xrgb[GX4000_VIDEO_WIDTH * GX4000_VIDEO_HEIGHT];
 
+#if defined(__GNUC__) || defined(__clang__)
+#define GX4000_DIAGNOSTIC_EXPORT __attribute__((visibility("default")))
+#else
+#define GX4000_DIAGNOSTIC_EXPORT
+#endif
+
+GX4000_DIAGNOSTIC_EXPORT bool geeks4k_libretro_diagnostic_frame_number(uint64_t *number)
+{
+    gx4000_frame frame;
+    if (machine == NULL || number == NULL || !gx4000_get_frame(machine, &frame))
+        return false;
+    *number = frame.number;
+    return true;
+}
+
 static const struct {
     unsigned id;
     uint8_t switch_bit;

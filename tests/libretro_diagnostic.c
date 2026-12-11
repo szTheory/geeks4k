@@ -1,9 +1,13 @@
+#define _POSIX_C_SOURCE 200809L
 #include "third_party/libretro.h"
 
 #include <dlfcn.h>
+#include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define CHECK(condition)                                                     \
     do {                                                                     \
@@ -13,7 +17,26 @@
         }                                                                    \
     } while (0)
 
-enum { WIDTH = 640, HEIGHT = 200, MAX_FIXTURE = 2048 };
+enum {
+    WIDTH = 640,
+    HEIGHT = 200,
+    MAX_FIXTURE = 32768,
+    TIMING_RUNS = 56,
+    TIMING_IDLE_RUNS = 8,
+    TIMING_HOLD_FIRST = 9,
+    TIMING_HOLD_LAST = 48,
+    TIMING_RELEASE_FIRST = 49,
+    TIMING_EXPECTED_HOLD_RUNS = TIMING_HOLD_LAST - TIMING_HOLD_FIRST + 1,
+    TIMING_HOST_LINES = 312,
+    TIMING_GUEST_LINES = 320
+};
+
+static uint64_t monotonic_ns(void)
+{
+    struct timespec now;
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+    return (uint64_t)now.tv_sec * UINT64_C(1000000000) + (uint64_t)now.tv_nsec;
+}
 
 typedef struct {
     unsigned (*api_version)(void);
@@ -49,9 +72,11 @@ typedef struct {
     unsigned changes;
     int16_t last_sample;
     bool scalar_audio;
+    uint64_t video_timestamp_ns;
 } frontend;
 
 static frontend host;
+static bool timing_mode;
 
 static bool environment(unsigned command, void *data)
 {
@@ -89,6 +114,8 @@ static int16_t input(unsigned port, unsigned device, unsigned index, unsigned id
 static void video(const void *data, unsigned width, unsigned height, size_t pitch)
 {
     CHECK(host.polls == 1 && ++host.video_calls == 1);
+    if (timing_mode)
+        host.video_timestamp_ns = monotonic_ns();
     CHECK(data != NULL && width == WIDTH && height == HEIGHT);
     CHECK(pitch == WIDTH * sizeof(uint32_t));
     memcpy(host.pixels, data, sizeof(host.pixels));
@@ -126,6 +153,7 @@ static void reset_observations(void)
     host.audio_frames = 0;
     host.queried[0] = 0;
     host.queried[1] = 0;
+    host.video_timestamp_ns = 0;
 }
 
 static size_t run(const retro_core *core, unsigned intervals)
@@ -163,6 +191,207 @@ static bool load_file(const retro_core *core, const char *path)
     for (size_t i = 0; i < length; ++i)
         borrowed[i] = 0;
     return loaded;
+}
+
+typedef bool (*diagnostic_frame_number)(uint64_t *number);
+
+static bool symbol_frame_number(void *module, diagnostic_frame_number *observe)
+{
+    void *symbol = dlsym(module, "geeks4k_libretro_diagnostic_frame_number");
+    _Static_assert(sizeof(*observe) == sizeof(symbol), "POSIX ABI");
+    if (symbol == NULL)
+        return false;
+    memcpy(observe, &symbol, sizeof(symbol));
+    return true;
+}
+
+static unsigned marker_progress(void)
+{
+    unsigned value = 0;
+    for (unsigned bit = 0; bit < 6; ++bit) {
+        if (host.pixels[16 * bit] == UINT32_C(0xff0000))
+            value |= 1u << bit;
+    }
+    return value;
+}
+
+static unsigned marker_fire1(void)
+{
+    return host.pixels[96] == UINT32_C(0xff0000) ? 1u : 0u;
+}
+
+static unsigned marker_signature(void)
+{
+    unsigned value = 0;
+    for (unsigned bit = 0; bit < 8; ++bit) {
+        if (host.pixels[160 + 16 * bit] == UINT32_C(0xff0000))
+            value |= 1u << bit;
+    }
+    return value;
+}
+
+static bool marker_signature_is_eight_scanlines(void)
+{
+    const unsigned expected = marker_signature();
+    for (unsigned y = 1; y < 8; ++y) {
+        unsigned row = 0;
+        for (unsigned bit = 0; bit < 8; ++bit) {
+            if (host.pixels[y * WIDTH + 160 + 16 * bit] == UINT32_C(0xff0000))
+                row |= 1u << bit;
+        }
+        if (row != expected)
+            return false;
+    }
+    return expected == 0x6d;
+}
+
+static void wait_until(uint64_t deadline_ns)
+{
+    uint64_t now = monotonic_ns();
+    while (now < deadline_ns) {
+        const uint64_t remaining = deadline_ns - now;
+        struct timespec sleep_for = {
+            .tv_sec = (time_t)(remaining / UINT64_C(1000000000)),
+            .tv_nsec = (long)(remaining % UINT64_C(1000000000))
+        };
+        while (nanosleep(&sleep_for, &sleep_for) != 0)
+            CHECK(errno == EINTR);
+        now = monotonic_ns();
+    }
+}
+
+static void timing_run(const retro_core *core, diagnostic_frame_number observe,
+                       const char *mode, const char *fixture_path)
+{
+    CHECK(load_file(core, fixture_path));
+    struct retro_system_info info;
+    struct retro_system_av_info av;
+    core->get_system_info(&info);
+    core->get_system_av_info(&av);
+    CHECK(info.library_name != NULL && info.library_version != NULL);
+    CHECK(av.timing.fps > 0.0 && av.timing.fps < 1000.0);
+    const bool paced = strcmp(mode, "paced") == 0;
+    uint64_t frame = 0;
+    CHECK(!observe(&frame));
+
+    printf("REPORT format=1 runner=geeks4k-libretro-diagnostic/1 mode=%s core=%s core_version=%s nominal_fps=%.6f clock=monotonic pacing=%s host_output=headless presentation=unavailable input=port1_B_release_1-8_hold_9-48_release_49-56\n",
+           mode, info.library_name, info.library_version, av.timing.fps,
+           paced ? "monotonic-deadline" : "none");
+    puts("INITIAL frame=none progress=none fire1=none presentation=unavailable");
+
+    const uint64_t origin = monotonic_ns();
+    uint64_t frame_at_8 = 0, frame_at_48 = 0, previous_frame = 0;
+    uint64_t end_at_8 = 0, end_at_48 = 0, previous_end = 0;
+    unsigned previous_progress = 0, previous_fire = 0, progress_at_48 = 0;
+    unsigned fire_at_48 = 0, repeated_nonzero = 0, total_video = 0;
+    unsigned held_progress_increased = 0, held_fire_visible = 0;
+    for (unsigned run_number = 1; run_number <= TIMING_RUNS; ++run_number) {
+        host.buttons[0] = run_number >= TIMING_HOLD_FIRST && run_number <= TIMING_HOLD_LAST
+                              ? UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_B
+                              : 0;
+        host.buttons[1] = 0;
+        if (paced) {
+            const uint64_t offset = (uint64_t)((long double)(run_number - 1) *
+                                               1000000000.0L / av.timing.fps);
+            wait_until(origin + offset);
+        }
+        reset_observations();
+        const uint64_t start = monotonic_ns();
+        core->run();
+        const uint64_t end = monotonic_ns();
+        CHECK(host.polls == 1 && host.video_calls == 1);
+        CHECK(host.audio_frames == 958 || host.audio_frames == 959);
+        ++total_video;
+
+        uint64_t current_frame = 0;
+        const bool has_frame = observe(&current_frame);
+        const unsigned progress = has_frame ? marker_progress() : 0;
+        const unsigned sampled_fire = has_frame ? marker_fire1() : 0;
+        const unsigned signature = has_frame ? marker_signature() : 0;
+        const int progress_delta = has_frame ? (int)progress - (int)previous_progress : 0;
+        const int fire_delta = has_frame ? (int)sampled_fire - (int)previous_fire : 0;
+        CHECK(start >= origin && start >= previous_end);
+        CHECK(host.video_timestamp_ns >= start && host.video_timestamp_ns <= end);
+        previous_end = end;
+
+        uint64_t frame_delta = 0;
+        if (has_frame) {
+            if (run_number >= TIMING_IDLE_RUNS)
+                CHECK(signature == 0x6d && marker_signature_is_eight_scanlines());
+            CHECK(current_frame > 0 && current_frame >= previous_frame);
+            frame_delta = current_frame - previous_frame;
+            previous_frame = current_frame;
+            previous_progress = progress;
+            previous_fire = sampled_fire;
+        } else {
+            CHECK(previous_frame == 0);
+        }
+
+        if (run_number <= TIMING_IDLE_RUNS)
+            CHECK(!has_frame || (progress == 0 && sampled_fire == 0));
+        if (run_number == TIMING_IDLE_RUNS) {
+            CHECK(has_frame && progress == 0 && sampled_fire == 0);
+            frame_at_8 = current_frame;
+            end_at_8 = end;
+        }
+        if (run_number >= TIMING_HOLD_FIRST && run_number <= TIMING_HOLD_LAST) {
+            if (has_frame && frame_delta == 0)
+                ++repeated_nonzero;
+            CHECK(progress <= (unsigned)TIMING_EXPECTED_HOLD_RUNS);
+            if (progress_delta > 0)
+                ++held_progress_increased;
+            if (sampled_fire == 1)
+                ++held_fire_visible;
+        }
+        if (run_number == TIMING_HOLD_LAST) {
+            const unsigned expected_frames = TIMING_EXPECTED_HOLD_RUNS *
+                                             TIMING_HOST_LINES / TIMING_GUEST_LINES;
+            CHECK(has_frame && current_frame - frame_at_8 == expected_frames);
+            frame_at_48 = current_frame;
+            end_at_48 = end;
+            progress_at_48 = progress;
+            fire_at_48 = sampled_fire;
+            CHECK(progress > 0 && sampled_fire == 1);
+        }
+        if (run_number >= TIMING_RELEASE_FIRST && has_frame)
+            CHECK(progress <= (unsigned)TIMING_EXPECTED_HOLD_RUNS);
+
+        printf("TIME run=%u start_ns=%" PRIu64 " video_ns=%" PRIu64 " end_ns=%" PRIu64 "\n",
+               run_number, start - origin, host.video_timestamp_ns - origin, end - origin);
+        if (has_frame) {
+            printf("TRACE run=%u run_delta=1 run_calls=%u video_delta=1 video_submissions=%u frame_id=%" PRIu64
+                   " frame_delta=%" PRIu64 " progress=%u progress_delta=%d fire1=%u fire1_delta=%d signature=%02x presentation=unavailable\n",
+                   run_number, run_number, total_video, current_frame, frame_delta,
+                   progress, progress_delta, sampled_fire, fire_delta, signature);
+        } else {
+            printf("TRACE run=%u run_delta=1 run_calls=%u video_delta=1 video_submissions=%u frame_id=none frame_delta=none progress=none progress_delta=none fire1=none fire1_delta=none signature=none presentation=unavailable\n",
+                   run_number, run_number, total_video);
+        }
+    }
+
+    const unsigned expected_increments = TIMING_EXPECTED_HOLD_RUNS *
+                                         TIMING_HOST_LINES / TIMING_GUEST_LINES;
+    CHECK(TIMING_EXPECTED_HOLD_RUNS * TIMING_HOST_LINES % TIMING_GUEST_LINES == 0);
+    CHECK(expected_increments == 39 && frame_at_48 - frame_at_8 == 39);
+    CHECK(progress_at_48 == expected_increments - 2 && fire_at_48 == 1);
+    CHECK(total_video == TIMING_RUNS && repeated_nonzero == 1);
+    CHECK(held_progress_increased > 0 && held_fire_visible > 0);
+    CHECK(observe(&frame) && frame >= frame_at_48);
+    CHECK(marker_progress() == expected_increments && marker_fire1() == 0);
+    CHECK(marker_signature() == 0x6d && marker_signature_is_eight_scanlines());
+    printf("CHECKPOINT run=8 frame_id=%" PRIu64 " progress=0 fire1=0\n", frame_at_8);
+    CHECK(end_at_48 > end_at_8);
+    printf("INTERVAL start_run=8 end_run=48 elapsed_ns=%" PRIu64 " run_delta=%u video_delta=%u frame_delta=%u progress_delta=%u expected_counter_delta=%u fire1_start=0 fire1_end=1 render_lag_frames=2\n",
+           end_at_48 - end_at_8,
+           TIMING_HOLD_LAST - TIMING_IDLE_RUNS,
+           TIMING_HOLD_LAST - TIMING_IDLE_RUNS,
+           expected_increments, progress_at_48, expected_increments);
+    printf("CHECKPOINT run=48 frame_id=%" PRIu64 " frame_delta=%u progress=%u expected_increments=%u render_lag_frames=2 fire1=%u repeated_nonzero=%u\n",
+           frame_at_48, expected_increments, progress_at_48, expected_increments,
+           fire_at_48, repeated_nonzero);
+    printf("FINAL run=%u frame_id=%" PRIu64 " progress=%u fire1=%u presentation=unavailable\n",
+           TIMING_RUNS, frame, marker_progress(), marker_fire1());
+    core->unload_game();
 }
 
 static void boot_test(const retro_core *core, const char *path)
@@ -253,8 +482,12 @@ static void test_controls(const retro_core *core, const char *path)
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 4);
-    void *module = dlopen(argv[1], RTLD_LOCAL | RTLD_NOW);
+    const bool is_timing = argc == 5 && strcmp(argv[1], "--timing") == 0;
+    CHECK(is_timing || argc == 4);
+    const char *mode = is_timing ? argv[2] : NULL;
+    CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
+    const char *core_path = argv[is_timing ? 3 : 1];
+    void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
         fprintf(stderr, "cannot load libretro core: %s\n", dlerror());
         return EXIT_FAILURE;
@@ -312,9 +545,18 @@ int main(int argc, char **argv)
     core.set_input_poll(poll);
     core.set_input_state(input);
     core.init();
-    boot_test(&core, argv[2]);
-    test_controls(&core, argv[3]);
+    if (is_timing) {
+        diagnostic_frame_number observe = NULL;
+        CHECK(symbol_frame_number(module, &observe));
+        timing_mode = true;
+        timing_run(&core, observe, mode, argv[4]);
+        core.deinit();
+        puts("timing diagnostic verified input witness, independent progress, completed frames and monotonic cadence");
+    } else {
+        boot_test(&core, argv[2]);
+        test_controls(&core, argv[3]);
+        puts("libretro ABI, authored CPR, stereo PCM, both fire buttons and guest Pause verified");
+    }
     CHECK(dlclose(module) == 0);
-    puts("libretro ABI, authored CPR, stereo PCM, both fire buttons and guest Pause verified");
     return EXIT_SUCCESS;
 }

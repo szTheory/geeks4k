@@ -29,18 +29,29 @@ if(BUILD_TESTING)
     if(UNIX)
         set(libretro_av_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-av.cpr")
         set(libretro_asic_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-asic.cpr")
+        set(libretro_timing_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-timing.cpr")
         add_custom_command(
-            OUTPUT "${libretro_av_fixture}" "${libretro_asic_fixture}"
+            OUTPUT "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}"
             COMMAND cartridge_diagnostic emit-av "${libretro_av_fixture}"
             COMMAND cartridge_diagnostic emit-asic "${libretro_asic_fixture}"
+            COMMAND cartridge_diagnostic emit-timing "${libretro_timing_fixture}"
             DEPENDS cartridge_diagnostic VERBATIM)
-        add_custom_target(libretro_fixtures DEPENDS "${libretro_av_fixture}" "${libretro_asic_fixture}")
+        add_custom_target(libretro_fixtures DEPENDS
+            "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}")
         add_executable(libretro_diagnostic tests/libretro_diagnostic.c)
         target_include_directories(libretro_diagnostic PRIVATE src)
         target_link_libraries(libretro_diagnostic PRIVATE ${CMAKE_DL_LIBS})
         add_dependencies(libretro_diagnostic libretro_fixtures geeks4k_libretro)
         add_test(NAME gx4000_libretro COMMAND libretro_diagnostic
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_av_fixture}" "${libretro_asic_fixture}")
+        add_test(NAME gx4000_libretro_timing COMMAND libretro_diagnostic
+            --timing unpaced "$<TARGET_FILE:geeks4k_libretro>" "${libretro_timing_fixture}")
+        add_test(NAME gx4000_libretro_timing_replay COMMAND
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/run-timing-diagnostic.sh" verify
+            "$<TARGET_FILE:geeks4k_libretro>" "$<TARGET_FILE:libretro_diagnostic>"
+            "${libretro_timing_fixture}")
+        set_tests_properties(gx4000_libretro_timing PROPERTIES TIMEOUT 30)
+        set_tests_properties(gx4000_libretro_timing_replay PROPERTIES TIMEOUT 120)
         file(GENERATE OUTPUT "$<TARGET_FILE_DIR:geeks4k_libretro>/playtest-build.txt"
             CONTENT "CMake ${CMAKE_VERSION}
 Configuration $<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,default>

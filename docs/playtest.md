@@ -27,6 +27,96 @@ for help locating the cores directory.
   Start on port one lights the console Pause marker. These marks are small,
   so viewing the video at full screen helps.
 
+## Measure an authored timing run
+
+Build the local diagnostic and run its verifier with the exact module, runner,
+and generated timing cartridge:
+
+```sh
+build=/path/to/completed-build
+cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$build" --parallel
+tools/run-timing-diagnostic.sh verify \
+  "$build/geeks4k_libretro.so" \
+  "$build/libretro_diagnostic" \
+  "$build/libretro-timing.cpr"
+```
+
+The verifier starts three cold processes (two unpaced and one paced), compares
+their deterministic traces, and rejects a missing-fixture control. Replace
+`verify` with `unpaced` or `paced` to see a full trace for one run. The report
+identifies the core, runner, and CPR by SHA-256 and records the core version,
+nominal FPS, input schedule, and monotonic timestamps.
+
+`INTERVAL` covers the time between the ends of runs 8 and 48. The adapter
+advances 312 lines per call and the fixture uses a 320-line raster. Expect
+40 run calls, 40 video submissions, 39 completed guest frames, and one
+submission that repeats a completed frame. The on-screen progress count rises
+from 0 to 37 in that interval because the video reflects two fewer samples at
+run 48. The final frame shows 39 with Fire 1 released. Display presentation
+is unavailable in the headless runner.
+
+## Compare a Burnin’ Rubber race
+
+For this optional owner check, use the same private Burnin’ Rubber (EU) CPR
+in both hosts. Record its SHA-256 locally and keep the cartridge, captures,
+and raw notes under `.local/` or outside the checkout. The MAME software list
+also has a `brubber` entry with its own payload identity. Use the explicit
+cartridge path below to control which image both hosts load.
+
+Use the [direct RetroArch CLI route](https://docs.libretro.com/guides/cli-intro/)
+or load the core and content explicitly from the menu. Confirm that the active
+core is Geeks4K in Core Information or the verbose log, and record the core
+version, installed core SHA-256, and RetroArch version. Disable fast-forward,
+rewind, and run-ahead, and record the video driver, refresh rate, VSync, and
+audio sync settings. Use the same machine and display for both emulators where
+possible. Record any differences in the setup.
+
+The independent reference is MAME GX4000 0.276, verified headlessly with the
+[Debian Trixie package](https://packages.debian.org/trixie/mame)
+`0.276+dfsg.1-1+deb13u1` and the authored CPR. That run verified cartridge
+loading and the visible test pattern. Confirm your controller and GUI locally.
+The [GX4000 driver](https://github.com/mamedev/mame/blob/mame0276/src/mame/amstrad/amstrad.cpp)
+documents video and audio fidelity limits. Record the actual MAME version,
+renderer, display sync and command line. Enable joystick input for a pad and
+use normal throttled play with zero frameskip.
+
+```sh
+mame -version
+mame gx4000 -listmedia
+mame gx4000 -cart "$BURNIN_RUBBER_EU_CPR" -noreadconfig -skip_gameinfo \
+  -joystick -throttle -speed 1.0 -frameskip 0 -noautoframeskip
+```
+
+1. Select Auto transmission in the game, complete qualifying, and begin at
+   the first race's starting lights. Confirm that the pad maps Up to
+   acceleration. Hold Up from the lights turning green through the sample.
+   Use the same steering inputs or cues for each run and note collisions or
+   departures from that sequence. If qualifying is the only shared segment,
+   record it as a separate comparison.
+2. Do one fresh practice launch in each emulator to pick a shared starting
+   `TIME` value during the first uninterrupted countdown on the same `LAP`.
+   Choose an end value five guest seconds lower, before any checkpoint reset.
+   The game's `TIME` field shows time remaining to the next checkpoint.
+   Its change measures the guest clock. If both runs reach the same
+   identifiable checkpoint with matched controls, also record wall time
+   from the green lights to that checkpoint as a separate route measure.
+   [Game manual](https://www.cpcwiki.eu/imgs/6/6d/Burnin_Rubber_User_Manual.pdf#page=7) · [Contemporary review](https://manuals.plus/m/0303b8a678e54c215e47a0a6db09f5211537dcd3d95921e5f05d4747c7504744.pdf#page=45)
+3. Fully quit and relaunch for at least two measured runs in each emulator.
+   Start without a save state. Using a monotonic stopwatch or a capture with
+   wall-time timestamps, record when each chosen `TIME` value first appears.
+   Divide the five guest seconds by the elapsed wall-clock seconds and
+   compare the individual runs. For a matched checkpoint, report one route
+   segment divided by its elapsed wall-clock seconds. Keep incomplete runs,
+   timer resets, unreadable markers, and input divergence in the notes.
+4. Record frontend run calls, video submissions, and presentation timestamps
+   in separate fields. Write `unavailable` for any signal the host does not
+   expose. If you have a display presentation trace, record its source and
+   timestamps within the same window. A screen recording can time the HUD
+   readings at its capture cadence. MAME's F11 overlay reports speed and
+   frameskip. Record it as a separate observation and keep all raw captures
+   local. [MAME controls](https://docs.mamedev.org/usingmame/defaultkeys.html)
+
 If you try other local cartridges, note the first thing you see or hear, the
 last action that worked, and any visible input or pacing issues. The bundle
 includes its source revision and checksums so feedback can identify the

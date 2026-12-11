@@ -14,7 +14,7 @@
     } while (0)
 
 enum {
-    FIXTURE_CAPACITY = 1024,
+    FIXTURE_CAPACITY = 32768,
     PAL_FRAME_TICKS = 64 * 312 * 4,
     FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
     READBACK = 0x9000,
@@ -296,6 +296,148 @@ static fixture make_asic_cartridge(uint8_t target, bool markers)
     const uint8_t loop[] = {0xc3, (uint8_t)poll, (uint8_t)(poll >> 8)};
     append(&code, loop, sizeof(loop));
     return wrap_cartridge(&code, 0);
+}
+
+static void update_marker_bit(fixture *code, uint8_t bit, uint16_t address)
+{
+    const uint8_t test[] = {
+        0x3a, 0x00, 0x90,          /* LD A,(progress) */
+        0xe6, bit,                 /* AND bit */
+        0x3e, 0xff,                /* LD A,&FF paints the marker cell */
+        0x20, 2,                   /* JR NZ,+2 */
+        0x3e, 0                    /* LD A,0 */
+    };
+    append(code, test, sizeof(test));
+    for (unsigned raster = 0; raster < 8; ++raster) {
+        const uint16_t row_address = (uint16_t)(address + (raster << 11));
+        const uint8_t write[] = {0x32, (uint8_t)row_address, (uint8_t)(row_address >> 8)};
+        append(code, write, sizeof(write));
+    }
+}
+
+static size_t append_jump(fixture *code, uint8_t opcode)
+{
+    const uint8_t jump[] = {opcode, 0, 0};
+    append(code, jump, sizeof(jump));
+    return code->size - 2;
+}
+
+static void patch_jump(fixture *code, size_t operand, size_t destination)
+{
+    CHECK(destination <= UINT16_MAX && operand + 1 < code->size);
+    code->bytes[operand] = (uint8_t)destination;
+    code->bytes[operand + 1] = (uint8_t)(destination >> 8);
+}
+
+static fixture wrap_timing_cartridge(const fixture *code)
+{
+    fixture image = {0};
+    uint8_t bank[16384] = {0};
+    CHECK(code->size <= sizeof(bank));
+    memcpy(bank, code->bytes, code->size);
+    append(&image, "RIFF\0\0\0\0AMS!", 12);
+    chunk(&image, "cb00", bank, sizeof(bank));
+    put_little32(image.bytes + 4, (uint32_t)(image.size - 8));
+    return image;
+}
+
+static fixture make_timing_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t start[] = {
+        0xf3,                          /* DI */
+        0x01, 0x00, 0xdf,             /* LD BC,&DF00 */
+        0x3e, 0x81, 0xed, 0x79        /* Map physical bank one */
+    };
+    append(&code, start, sizeof(start));
+    out_byte(&code, 0x7f, 0x8a);       /* Mode 2, upper ROM disabled for video RAM */
+    out_byte(&code, 0x7f, 0x00); out_byte(&code, 0x7f, 0x54); /* Black */
+    out_byte(&code, 0x7f, 0x01); out_byte(&code, 0x7f, 0x4c); /* Bright red */
+    crtc_write(&code, 0, 63);          /* 64 characters per line */
+    crtc_write(&code, 1, 40);          /* 640 visible dots */
+    crtc_write(&code, 2, 40);
+    crtc_write(&code, 3, 0x10);        /* One scanline of VSYNC */
+    crtc_write(&code, 4, 39);          /* 40 rows */
+    crtc_write(&code, 5, 0);           /* No vertical adjustment */
+    crtc_write(&code, 6, 25);          /* 200 visible scanlines */
+    crtc_write(&code, 7, 30);          /* VSYNC begins at line 240 */
+    crtc_write(&code, 9, 7);           /* Eight scanlines per row */
+    crtc_write(&code, 12, 0x30);       /* Video at &C000 */
+
+    const uint8_t clear_video_ram[] = {
+        0x3e, 0x00,                   /* LD A,0 */
+        0x32, 0x00, 0xc0,             /* LD (&C000),A */
+        0x21, 0x00, 0xc0,             /* LD HL,&C000 */
+        0x11, 0x01, 0xc0,             /* LD DE,&C001 */
+        0x01, 0xff, 0x3f,             /* LD BC,&3FFF */
+        0xed, 0xb0                    /* LDIR fills the visible screen RAM */
+    };
+    append(&code, clear_video_ram, sizeof(clear_video_ram));
+
+    out_byte(&code, 0xf7, 0x82);       /* PPI A output, B input, C output */
+    ay_select(&code, 14);
+    out_byte(&code, 0xf6, 0x49);       /* AY switch matrix, row 9 */
+    out_byte(&code, 0xf7, 0x92);       /* PPI A input */
+
+    store_byte(&code, 0x9000, 0);      /* Non-wrapping progress for this run */
+    store_byte(&code, 0x9001, 0);      /* Sampled Fire 1 witness */
+    for (unsigned bit = 0; bit < 6; ++bit)
+        store_byte(&code, (uint16_t)(0xc000 + 2 * bit), 0);
+    store_byte(&code, 0xc00c, 0);     /* Fire 1 marker */
+    /* Stable eight-cell, five-red-bar signature at x=160..279. */
+    static const uint8_t signature[] = {0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0xff, 0x00};
+    for (unsigned raster = 0; raster < 8; ++raster) {
+        for (unsigned i = 0; i < sizeof(signature); ++i) {
+            const uint16_t address = (uint16_t)(0xc014 + (raster << 11) + 2 * i);
+            store_byte(&code, address, signature[i]);
+        }
+    }
+
+    const uint8_t port_b[] = {0x01, 0x00, 0xf5}; /* LD BC,&F500 */
+    append(&code, port_b, sizeof(port_b));
+    const size_t wait_low = code.size;
+    const uint8_t read_vsync[] = {0xed, 0x78, 0xe6, 0x01}; /* IN A,(C); AND 1 */
+    append(&code, read_vsync, sizeof(read_vsync));
+    const size_t repeat_high = append_jump(&code, 0xc2); /* JP NZ,wait_low */
+    const size_t wait_high = code.size;
+    append(&code, read_vsync, sizeof(read_vsync));
+    const size_t repeat_low = append_jump(&code, 0xca); /* JP Z,wait_high */
+
+    const uint8_t read_fire[] = {
+        0x01, 0x00, 0xf4, 0xed, 0x78, /* LD BC,&F400; IN A,(C) */
+        0xe6, 0x10                    /* Fire 1 is active low on bit 4 */
+    };
+    append(&code, read_fire, sizeof(read_fire));
+    const size_t released_jump = append_jump(&code, 0xca); /* JP Z,pressed */
+    store_byte(&code, 0x9001, 0);    /* Released witness */
+    const size_t display_jump = append_jump(&code, 0xc3); /* JP display */
+    const size_t pressed = code.size;
+    store_byte(&code, 0x9001, 1);
+    const uint8_t increment[] = {0x3a, 0x00, 0x90, 0x3c, 0x32, 0x00, 0x90};
+    append(&code, increment, sizeof(increment));
+    const size_t display = code.size;
+    patch_jump(&code, released_jump, pressed);
+    patch_jump(&code, display_jump, display);
+
+    const uint8_t marker_fire[] = {
+        0x3a, 0x01, 0x90, 0xe6, 0x01,
+        0x3e, 0xff, 0x20, 2, 0x3e, 0
+    };
+    append(&code, marker_fire, sizeof(marker_fire));
+    for (unsigned raster = 0; raster < 8; ++raster) {
+        const uint16_t address = (uint16_t)(0xc00c + (raster << 11));
+        const uint8_t write[] = {0x32, (uint8_t)address, (uint8_t)(address >> 8)};
+        append(&code, write, sizeof(write));
+    }
+    for (unsigned bit = 0; bit < 6; ++bit)
+        update_marker_bit(&code, (uint8_t)(1u << bit), (uint16_t)(0xc000 + 2 * bit));
+    const uint8_t restore_port_b[] = {0x01, 0x00, 0xf5};
+    append(&code, restore_port_b, sizeof(restore_port_b));
+    const size_t loop_jump = append_jump(&code, 0xc3);
+    patch_jump(&code, repeat_high, wait_low);
+    patch_jump(&code, repeat_low, wait_high);
+    patch_jump(&code, loop_jump, wait_low);
+    return wrap_timing_cartridge(&code);
 }
 
 static gx4000 *boot(const fixture *image)
@@ -617,6 +759,11 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "emit-asic") == 0) {
         const fixture image = make_asic_cartridge(22, true);
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "emit-timing") == 0) {
+        const fixture image = make_timing_cartridge();
         emit(&image, argv[2]);
         return EXIT_SUCCESS;
     }
