@@ -19,6 +19,23 @@ The diagnostic uses a nominal PAL clock, a cropped 640×200 legacy display,
 and fixed-level AY tones. GX4000 game compatibility, host pacing, and exact
 hardware timing still require qualification.
 
+## Local libretro core
+
+On Linux x86_64, build and check the core with the CMake test targets enabled.
+
+```sh
+cmake -S . -B build-libretro -DCMAKE_BUILD_TYPE=Release
+cmake --build build-libretro --parallel
+ctest --test-dir build-libretro --output-on-failure --no-tests=error
+tools/stage-libretro.sh build-libretro
+```
+
+The staging script checks the ELF architecture, loads the exact core through a
+headless frontend with authored CPRs, and prints its digest-keyed path under
+`.local/libretro/`. The core maps the RetroPad D-pad to directions, B and A
+to Fire 1 and Fire 2, and port one's Start to the guest Pause switch. The
+headless check leaves RetroArch and Steam Deck play qualification open.
+
 ## Optional libfuturo probe
 
 Run `tools/run-libfuturo-probe.sh /path/to/libfuturo-checkout` to build

@@ -178,7 +178,18 @@ static void read_matrix(fixture *code, uint8_t row, uint16_t destination)
     append(code, instructions, sizeof(instructions));
 }
 
-static fixture make_asic_cartridge(uint8_t target)
+static void marker_state(fixture *code, uint16_t source, uint8_t mask, unsigned sprite)
+{
+    const uint8_t reg = 4 + 8 * sprite;
+    const uint8_t update[] = {
+        0x3a, (uint8_t)source, (uint8_t)(source >> 8), /* LD A,(row result) */
+        0xe6, mask, 0x3e, 0, 0x20, 2, 0x3e, 5, /* AND mask; select hidden or 1× */
+        0x32, reg, 0x60 /* LD (magnification),A */
+    };
+    append(code, update, sizeof(update));
+}
+
+static fixture make_asic_cartridge(uint8_t target, bool markers)
 {
     fixture code = {0};
     static const uint8_t zeros[256] = {0};
@@ -228,6 +239,14 @@ static fixture make_asic_cartridge(uint8_t target)
     store_byte(&code, 0x6011, 3);    /* X = -1 in the ASIC coordinate field */
     store_byte(&code, 0x6012, 12);
     store_byte(&code, 0x6014, 5);
+    if (markers) {
+        for (unsigned i = 0; i < 5; ++i) {
+            const unsigned sprite = i + 3;
+            store_byte(&code, (uint16_t)(0x4000 + 256 * sprite), 1);
+            store_byte(&code, (uint16_t)(0x6000 + 8 * sprite), (uint8_t)(80 + 16 * i));
+            store_byte(&code, (uint16_t)(0x6002 + 8 * sprite), 16);
+        }
+    }
 
     out_byte(&code, 0x7f, 0x82);
     crtc_write(&code, 0, 63);
@@ -258,6 +277,13 @@ static fixture make_asic_cartridge(uint8_t target)
     append(&code, move_sprite, sizeof(move_sprite));
     read_matrix(&code, 6, PAD2_READBACK);
     read_matrix(&code, 3, PAUSE_READBACK);
+    if (markers) {
+        marker_state(&code, PAD_READBACK, 0x10, 3);
+        marker_state(&code, PAD_READBACK, 0x20, 4);
+        marker_state(&code, PAD2_READBACK, 0x10, 5);
+        marker_state(&code, PAD2_READBACK, 0x20, 6);
+        marker_state(&code, PAUSE_READBACK, 0x08, 7);
+    }
     const uint8_t loop[] = {0xc3, (uint8_t)poll, (uint8_t)(poll >> 8)};
     append(&code, loop, sizeof(loop));
     return wrap_cartridge(&code, 0);
@@ -503,7 +529,8 @@ static void expect_irq(gx4000 *machine, const gx4000_frame *frame, unsigned targ
 
 static void asic_test(void)
 {
-    const fixture first = make_asic_cartridge(22), second = make_asic_cartridge(23);
+    const fixture first = make_asic_cartridge(22, false);
+    const fixture second = make_asic_cartridge(23, false);
     gx4000 *machine = boot(&first);
     gx4000_frame frame;
     first_frame(machine, &frame);
@@ -541,8 +568,27 @@ static void asic_test(void)
     gx4000_destroy(machine);
 }
 
+static void emit(const fixture *image, const char *path)
+{
+    FILE *file = fopen(path, "wb");
+    CHECK(file != NULL);
+    const size_t written = fwrite(image->bytes, 1, image->size, file);
+    const int closed = fclose(file);
+    CHECK(written == image->size && closed == 0);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "emit-av") == 0) {
+        const fixture image = make_cartridge(0xb5, 0x80);
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "emit-asic") == 0) {
+        const fixture image = make_asic_cartridge(22, true);
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
     CHECK(argc == 2);
     if (strcmp(argv[1], "boot") == 0)
         boot_test();

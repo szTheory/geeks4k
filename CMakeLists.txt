@@ -7,7 +7,14 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 add_library(geeks4k_machine STATIC src/gx4000.c src/cpr.c src/asic.c)
 target_include_directories(geeks4k_machine PUBLIC include)
-set_target_properties(geeks4k_machine PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(geeks4k_machine PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden)
+
+add_library(geeks4k_libretro MODULE src/libretro.c)
+target_link_libraries(geeks4k_libretro PRIVATE geeks4k_machine)
+set_target_properties(geeks4k_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+install(TARGETS geeks4k_libretro LIBRARY DESTINATION lib RUNTIME DESTINATION lib)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -18,11 +25,31 @@ if(BUILD_TESTING)
     add_test(NAME gx4000_cpr_refusal COMMAND cartridge_diagnostic refusal)
     add_test(NAME gx4000_av COMMAND cartridge_diagnostic av)
     add_test(NAME gx4000_asic COMMAND cartridge_diagnostic asic)
+    if(UNIX)
+        set(libretro_av_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-av.cpr")
+        set(libretro_asic_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-asic.cpr")
+        add_custom_command(
+            OUTPUT "${libretro_av_fixture}" "${libretro_asic_fixture}"
+            COMMAND cartridge_diagnostic emit-av "${libretro_av_fixture}"
+            COMMAND cartridge_diagnostic emit-asic "${libretro_asic_fixture}"
+            DEPENDS cartridge_diagnostic VERBATIM)
+        add_custom_target(libretro_fixtures DEPENDS "${libretro_av_fixture}" "${libretro_asic_fixture}")
+        add_executable(libretro_diagnostic tests/libretro_diagnostic.c)
+        target_include_directories(libretro_diagnostic PRIVATE src)
+        target_link_libraries(libretro_diagnostic PRIVATE ${CMAKE_DL_LIBS})
+        add_dependencies(libretro_diagnostic libretro_fixtures geeks4k_libretro)
+        add_test(NAME gx4000_libretro COMMAND libretro_diagnostic
+            "$<TARGET_FILE:geeks4k_libretro>" "${libretro_av_fixture}" "${libretro_asic_fixture}")
+    endif()
 endif()
 
 if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(geeks4k_machine PRIVATE -Wall -Wextra)
+    target_compile_options(geeks4k_libretro PRIVATE -Wall -Wextra)
     if(BUILD_TESTING)
         target_compile_options(cartridge_diagnostic PRIVATE -Wall -Wextra)
+    endif()
+    if(TARGET libretro_diagnostic)
+        target_compile_options(libretro_diagnostic PRIVATE -Wall -Wextra)
     endif()
 endif()
