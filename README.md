@@ -2,6 +2,9 @@
 
 A portable-C emulator project for the Amstrad GX4000 console.
 
+Project-owned work is licensed under [Apache-2.0](LICENSE). See the
+[copyright notice](NOTICE) and [third-party notices](THIRD-PARTY-NOTICES.txt).
+
 ## Local cartridge diagnostic
 
 Run `tools/check.sh` with CMake 3.20 or newer and a C11 compiler.
