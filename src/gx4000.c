@@ -41,6 +41,13 @@ typedef struct {
     uint8_t selected;
     uint16_t tone_counter[3];
     bool tone_high[3];
+    uint32_t noise_lfsr;
+    uint8_t noise_counter;
+    bool noise_prescale;
+    uint32_t envelope_counter;
+    uint8_t envelope_step;
+    uint8_t envelope_attack;
+    bool envelope_holding;
     uint32_t sample_phase;
 } gx4000_psg;
 
@@ -102,6 +109,8 @@ bool gx4000_reset(gx4000 *machine)
     hw->upper_bank = 1;
     hw->asic.ivr = 1;
     hw->ppi.control = 0x92; /* A and B input, C output on ASIC reset */
+    hw->psg.noise_lfsr = 1;
+    hw->psg.envelope_step = 15;
     hw->pins = z80_init(&hw->cpu);
     return true;
 }
@@ -167,6 +176,12 @@ static void ppi_drive_psg(gx4000_hardware *hw)
     switch (ppi->c >> 6) {
     case 2:
         psg->reg[psg->selected] = value;
+        if (psg->selected == 13) {
+            /* Shape writes restart the ramp and preserve the divider. */
+            psg->envelope_step = 15;
+            psg->envelope_attack = (value & 4) != 0 ? 15 : 0;
+            psg->envelope_holding = false;
+        }
         break;
     case 3:
         psg->selected = value & 15;
@@ -415,7 +430,33 @@ static void clock_cpu(gx4000 *machine)
     hw->pins = pins;
 }
 
-static void clock_psg_tones(gx4000_psg *psg)
+static void clock_psg_envelope(gx4000_psg *psg)
+{
+    const uint32_t period = psg->reg[11] | ((uint32_t)psg->reg[12] << 8);
+    /* The AY takes two PSG events per period unit. Zero steps every event. */
+    if (psg->envelope_holding || ++psg->envelope_counter < 2 * period)
+        return;
+    psg->envelope_counter = 0;
+    if (psg->envelope_step != 0) {
+        --psg->envelope_step;
+        return;
+    }
+
+    const uint8_t shape = psg->reg[13];
+    if ((shape & 8) == 0) {
+        /* Without Continue, both attack directions end at zero. */
+        psg->envelope_attack = 0;
+        psg->envelope_holding = true;
+        return;
+    }
+    if ((shape & 2) != 0)
+        psg->envelope_attack ^= 15;
+    psg->envelope_holding = (shape & 1) != 0;
+    if (!psg->envelope_holding)
+        psg->envelope_step = 15;
+}
+
+static void clock_psg(gx4000_psg *psg)
 {
     for (unsigned channel = 0; channel < 3; ++channel) {
         const unsigned period = psg->reg[channel * 2] |
@@ -425,22 +466,36 @@ static void clock_psg_tones(gx4000_psg *psg)
             psg->tone_high[channel] = !psg->tone_high[channel];
         }
     }
+
+    const unsigned noise_period = psg->reg[6] & 31;
+    if (++psg->noise_counter >= noise_period) {
+        psg->noise_counter = 0;
+        psg->noise_prescale = !psg->noise_prescale;
+        if (!psg->noise_prescale) {
+            const uint32_t noise = psg->noise_lfsr;
+            const uint32_t feedback = (noise ^ (noise >> 3)) & 1;
+            psg->noise_lfsr = (noise >> 1) | (feedback << 16);
+        }
+    }
+    clock_psg_envelope(psg);
 }
 
 static int16_t psg_sample(const gx4000_psg *psg)
 {
-    /* Fixed-level tone only. A disabled tone contributes no AC signal. */
     static const int16_t level[16] = {
         0, 24, 36, 53, 77, 112, 164, 240,
         350, 510, 745, 1088, 1587, 2316, 3379, 4930
     };
+    const unsigned envelope = psg->envelope_step ^ psg->envelope_attack;
+    const bool noise_high = (psg->noise_lfsr & 1) != 0;
     int mix = 0;
     for (unsigned channel = 0; channel < 3; ++channel) {
-        if ((psg->reg[7] & (1u << channel)) == 0 &&
-            (psg->reg[8 + channel] & 16) == 0) {
-            const int amplitude = level[psg->reg[8 + channel] & 15];
-            mix += psg->tone_high[channel] ? amplitude : -amplitude;
-        }
+        const unsigned volume = psg->reg[8 + channel];
+        const int amplitude = level[(volume & 16) != 0 ? envelope : volume & 15];
+        /* Each disabled mixer input is held high. Keep the signed PCM range. */
+        const bool tone = psg->tone_high[channel] || (psg->reg[7] & (1u << channel)) != 0;
+        const bool noise = noise_high || (psg->reg[7] & (8u << channel)) != 0;
+        mix += tone && noise ? amplitude : -amplitude;
     }
     return (int16_t)mix;
 }
@@ -453,9 +508,9 @@ static void advance(gx4000 *machine, uint32_t ticks, int16_t *pcm)
         ++hw->ticks;
         if ((hw->ticks & 3) == 0)
             clock_crtc(hw);
-        /* The PSG clocks at 1 MHz and checks the tone periods every 8 clocks. */
+        /* Check the 1 MHz PSG dividers every eight input clocks. */
         if ((hw->ticks & 31) == 0)
-            clock_psg_tones(&hw->psg);
+            clock_psg(&hw->psg);
         hw->psg.sample_phase += GX4000_AUDIO_RATE;
         if (hw->psg.sample_phase >= GX4000_TICK_RATE) {
             hw->psg.sample_phase -= GX4000_TICK_RATE;

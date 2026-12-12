@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "geeks4k/gx4000.h"
 #include "third_party/libretro.h"
 
 #include <dlfcn.h>
@@ -28,7 +29,10 @@ enum {
     TIMING_RELEASE_FIRST = 49,
     TIMING_EXPECTED_HOLD_RUNS = TIMING_HOLD_LAST - TIMING_HOLD_FIRST + 1,
     TIMING_HOST_LINES = 312,
-    TIMING_GUEST_LINES = 320
+    TIMING_GUEST_LINES = 320,
+    AY_RUNS = 32,
+    AY_RUN_TICKS = 79872,
+    AY_RUN_CAPACITY = 959
 };
 
 static uint64_t monotonic_ns(void)
@@ -73,6 +77,8 @@ typedef struct {
     int16_t last_sample;
     bool scalar_audio;
     uint64_t video_timestamp_ns;
+    const int16_t *expected_pcm;
+    size_t expected_frames;
 } frontend;
 
 static frontend host;
@@ -124,6 +130,10 @@ static void video(const void *data, unsigned width, unsigned height, size_t pitc
 static void observe_sample(int16_t left, int16_t right)
 {
     CHECK(host.polls == 1 && left == right);
+    if (host.expected_pcm != NULL) {
+        CHECK(host.audio_frames < host.expected_frames);
+        CHECK(left == host.expected_pcm[host.audio_frames]);
+    }
     if (left != 0 && host.last_sample != 0 && (left < 0) != (host.last_sample < 0))
         ++host.changes;
     host.last_sample = left;
@@ -177,14 +187,20 @@ static void expect_idle(const retro_core *core)
     CHECK(host.polls == 0 && host.video_calls == 0 && host.audio_frames == 0);
 }
 
-static bool load_file(const retro_core *core, const char *path)
+static size_t read_fixture(const char *path, uint8_t content[MAX_FIXTURE])
 {
     FILE *file = fopen(path, "rb");
     CHECK(file != NULL);
-    uint8_t content[MAX_FIXTURE];
-    const size_t length = fread(content, 1, sizeof(content), file);
-    CHECK(length > 0 && length < sizeof(content) && feof(file) && !ferror(file));
+    const size_t length = fread(content, 1, MAX_FIXTURE, file);
+    CHECK(length > 0 && length < MAX_FIXTURE && feof(file) && !ferror(file));
     CHECK(fclose(file) == 0);
+    return length;
+}
+
+static bool load_file(const retro_core *core, const char *path)
+{
+    uint8_t content[MAX_FIXTURE];
+    const size_t length = read_fixture(path, content);
     const struct retro_game_info game = {.data = content, .size = length};
     const bool loaded = core->load_game(&game);
     volatile uint8_t *borrowed = content;
@@ -480,13 +496,44 @@ static void test_controls(const retro_core *core, const char *path)
     core->deinit();
 }
 
+static void test_ay(const retro_core *core, const char *path)
+{
+    uint8_t content[MAX_FIXTURE];
+    const size_t length = read_fixture(path, content);
+    gx4000 *native = gx4000_create();
+    CHECK(native != NULL);
+    CHECK(gx4000_load(native, content, length) == GX4000_OK);
+    const struct retro_game_info game = {.data = content, .size = length};
+    CHECK(core->load_game(&game));
+
+    int16_t pcm[AY_RUN_CAPACITY];
+    for (unsigned route = 0; route < 2; ++route) {
+        host.scalar_audio = route != 0;
+        core->set_audio_sample_batch(host.scalar_audio ? NULL : batch);
+        CHECK(gx4000_reset(native));
+        core->reset();
+        for (unsigned frame = 0; frame < AY_RUNS; ++frame) {
+            CHECK(gx4000_advance_audio(native, AY_RUN_TICKS, pcm,
+                                       AY_RUN_CAPACITY, &host.expected_frames));
+            host.expected_pcm = pcm;
+            CHECK(run(core, 1) == host.expected_frames);
+        }
+        host.expected_pcm = NULL;
+    }
+    core->unload_game();
+    gx4000_destroy(native);
+}
+
 int main(int argc, char **argv)
 {
     const bool is_timing = argc == 5 && strcmp(argv[1], "--timing") == 0;
+    const bool is_ay = argc == 4 && strcmp(argv[1], "--ay") == 0;
     CHECK(is_timing || argc == 4);
     const char *mode = is_timing ? argv[2] : NULL;
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
-    const char *core_path = argv[is_timing ? 3 : 1];
+    const char *core_path = is_timing ? argv[3] : argv[1];
+    if (is_ay)
+        core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
         fprintf(stderr, "cannot load libretro core: %s\n", dlerror());
@@ -552,6 +599,10 @@ int main(int argc, char **argv)
         timing_run(&core, observe, mode, argv[4]);
         core.deinit();
         puts("timing diagnostic verified input witness, independent progress, completed frames and monotonic cadence");
+    } else if (is_ay) {
+        test_ay(&core, argv[3]);
+        core.deinit();
+        puts("authored AY PCM matches native output through both libretro callback paths");
     } else {
         boot_test(&core, argv[2]);
         test_controls(&core, argv[3]);

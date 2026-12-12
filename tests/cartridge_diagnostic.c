@@ -15,8 +15,12 @@
 
 enum {
     FIXTURE_CAPACITY = 32768,
+    AY_RUNS = 32,
     PAL_FRAME_TICKS = 64 * 312 * 4,
+    AY_CAPTURE_TICKS = AY_RUNS * PAL_FRAME_TICKS,
+    AY_WRITE_TICKS = 6 * 29,
     FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
+    AY_MARKER = 0x9100,
     READBACK = 0x9000,
     PAD_READBACK = 0x9002,
     PAD2_READBACK = 0x9003,
@@ -27,6 +31,9 @@ enum {
     REMAPPED_PALETTE = 0x9008,
     INTERRUPT_COUNT = 0x9009
 };
+
+#define AY_CAPTURE_SAMPLES \
+    ((size_t)((uint64_t)AY_CAPTURE_TICKS * GX4000_AUDIO_RATE / GX4000_TICK_RATE))
 
 typedef struct {
     uint8_t bytes[FIXTURE_CAPACITY];
@@ -158,6 +165,116 @@ static void store_byte(fixture *code, uint16_t address, uint8_t value)
         0x3e, value, 0x32, (uint8_t)address, (uint8_t)(address >> 8)
     };
     append(code, instructions, sizeof(instructions));
+}
+
+enum {
+    AY_SILENCE = 1,
+    AY_NOISE_ONE,
+    AY_NOISE_TWO,
+    AY_NOISE_ZERO,
+    AY_MIXED,
+    AY_SLOW_DIVIDER,
+    AY_SLOW_DECAY,
+    AY_ZERO_DIVIDER,
+    AY_ZERO_SAW,
+    AY_NORMAL_DIVIDER,
+    AY_ATTACK_HOLD,
+    AY_TRIANGLE,
+    AY_SAW,
+    AY_RETRIGGER,
+    AY_DECAY,
+    AY_FIXED_B,
+    AY_END,
+    AY_MARKER_COUNT
+};
+
+static void ay_wait_loops(fixture *code, uint16_t loops)
+{
+    const uint8_t begin[] = {0x01, (uint8_t)loops, (uint8_t)(loops >> 8)};
+    const uint8_t repeat[] = {0x0b, 0x78, 0xb1, 0x20, 0xfb};
+    append(code, begin, sizeof(begin));
+    append(code, repeat, sizeof(repeat));
+}
+
+static void ay_marker(fixture *code, uint8_t value)
+{
+    store_byte(code, AY_MARKER, value);
+}
+
+static fixture make_ay_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t disable_interrupts = 0xf3;
+    append(&code, &disable_interrupts, 1);
+    out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output */
+
+    ay_write(&code, 7, 0x3f); /* All mixer inputs disabled; fixed volume is zero. */
+    ay_write(&code, 8, 0);
+    ay_write(&code, 6, 0xe1); /* R6 is five bits; initially period one. */
+    ay_marker(&code, AY_SILENCE);
+    ay_wait_loops(&code, 100);
+
+    ay_write(&code, 8, 15);
+    ay_write(&code, 7, 0x37); /* Noise only on A, both inputs disabled on B/C. */
+    ay_marker(&code, AY_NOISE_ONE);
+    ay_wait_loops(&code, 500);
+    ay_write(&code, 6, 0xe2); /* High bits must not alter period two. */
+    ay_marker(&code, AY_NOISE_TWO);
+    ay_wait_loops(&code, 500);
+    ay_write(&code, 6, 0xe0); /* Zero uses the one-period divider. */
+    ay_marker(&code, AY_NOISE_ZERO);
+    ay_wait_loops(&code, 500);
+
+    ay_write(&code, 0, 125);
+    ay_write(&code, 7, 0x36); /* Tone AND noise on A. */
+    ay_marker(&code, AY_MIXED);
+    ay_wait_loops(&code, 500);
+
+    ay_write(&code, 11, 0);
+    ay_write(&code, 12, 1); /* High byte is part of the 16-bit envelope period. */
+    ay_marker(&code, AY_SLOW_DIVIDER);
+    ay_write(&code, 8, 16); /* A uses the shared envelope. */
+    ay_write(&code, 7, 0x3f); /* Both disabled mixer inputs pass envelope A. */
+    ay_write(&code, 13, 0x0); /* Descend, then hold at zero. */
+    ay_marker(&code, AY_SLOW_DECAY);
+    ay_wait_loops(&code, 2200);
+
+    ay_write(&code, 11, 0);
+    ay_write(&code, 12, 0); /* Zero envelope period advances each PSG event. */
+    ay_marker(&code, AY_ZERO_DIVIDER);
+    ay_write(&code, 13, 0x08);
+    ay_marker(&code, AY_ZERO_SAW);
+    ay_wait_loops(&code, 200);
+
+    ay_write(&code, 11, 50);
+    ay_marker(&code, AY_NORMAL_DIVIDER);
+    ay_write(&code, 12, 0);
+    ay_write(&code, 13, 0x0d); /* Attack, then hold at maximum. */
+    ay_marker(&code, AY_ATTACK_HOLD);
+    ay_wait_loops(&code, 2200);
+    ay_write(&code, 13, 0x0e); /* Alternating attack/decay triangle. */
+    ay_marker(&code, AY_TRIANGLE);
+    ay_wait_loops(&code, 4000);
+    ay_write(&code, 13, 0x08); /* Repeating descending saw. */
+    ay_marker(&code, AY_SAW);
+    ay_wait_loops(&code, 1100);
+    ay_write(&code, 13, 0x08); /* Same value retriggers without resetting phase. */
+    ay_marker(&code, AY_RETRIGGER);
+    ay_wait_loops(&code, 2200);
+
+    ay_write(&code, 13, 0x00); /* Held zero leaves B independently audible. */
+    ay_marker(&code, AY_DECAY);
+    ay_wait_loops(&code, 2200);
+    ay_write(&code, 2, 125);
+    ay_write(&code, 3, 0);
+    ay_write(&code, 9, 5); /* Fixed B volume remains independent of A's envelope. */
+    ay_write(&code, 7, 0x3d); /* B tone, noise disabled. */
+    ay_marker(&code, AY_FIXED_B);
+    ay_wait_loops(&code, 500);
+    ay_marker(&code, AY_END);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0xb5);
 }
 
 static void copy_byte(fixture *code, uint16_t source, uint16_t destination)
@@ -632,6 +749,179 @@ static void av_test(void)
     gx4000_destroy(partitioned);
 }
 
+static uint64_t ay_sample_tick(size_t index)
+{
+    return ((uint64_t)(index + 1) * GX4000_TICK_RATE + GX4000_AUDIO_RATE - 1) /
+           GX4000_AUDIO_RATE;
+}
+
+static size_t ay_samples_before(uint64_t tick)
+{
+    return ((tick - 1) * GX4000_AUDIO_RATE) / GX4000_TICK_RATE;
+}
+
+static unsigned ay_envelope_level(unsigned shape, unsigned steps)
+{
+    switch (shape) {
+    case 0: return steps < 16 ? 15 - steps : 0;
+    case 8: return 15 - steps % 16;
+    case 13: return steps < 16 ? steps : 15;
+    case 14: return steps % 32 < 16 ? steps % 16 : 15 - steps % 16;
+    default: CHECK(false); return 0;
+    }
+}
+
+static uint64_t ay_write_tick(uint64_t marker_tick)
+{
+    /* After the PPI write strobe, ay_write emits one final OUT sequence
+     * (29 ticks). The remainder of that strobe's OUT and the marker's
+     * LD A and LD (nn),A put the RAM write 50 ticks after the PSG write. */
+    return marker_tick - 50;
+}
+
+static void ay_check_noise(const int16_t *pcm, const uint64_t marker[AY_MARKER_COUNT])
+{
+    /* Represent the shift register as an output bit sequence. Taps 0 and 3
+     * produce the bit entering the tail of the 17-stage register. */
+    uint8_t bits[1024] = {1};
+    for (size_t i = 17; i < sizeof(bits); ++i)
+        bits[i] = bits[i - 17] ^ bits[i - 14];
+
+    const uint64_t before_period_two = (ay_write_tick(marker[AY_NOISE_TWO]) - 1) / 32;
+    const uint64_t before_zero = (ay_write_tick(marker[AY_NOISE_ZERO]) - 1) / 32;
+    const uint64_t before_tone_period = (ay_write_tick(marker[AY_MIXED]) - AY_WRITE_TICKS - 1) / 32;
+    const uint64_t tone_mixed_at = ay_write_tick(marker[AY_MIXED]);
+    for (size_t sample = ay_samples_before(marker[AY_NOISE_ONE]);
+         sample < ay_samples_before(marker[AY_SLOW_DIVIDER]); ++sample) {
+        const uint64_t tick = ay_sample_tick(sample);
+        const uint64_t events = tick / 32;
+        uint64_t divider_edges = events;
+        if (events > before_zero)
+            divider_edges -= (before_zero - before_period_two + 1) / 2;
+        else if (events > before_period_two)
+            divider_edges -= (events - before_period_two + 1) / 2;
+        const uint64_t shifts = divider_edges / 2;
+        CHECK(shifts < sizeof(bits));
+        const bool tone_passes = tick < tone_mixed_at ||
+            ((before_tone_period + (events - before_tone_period) / 125) & 1) != 0;
+        CHECK(pcm[sample] == (bits[shifts] && tone_passes ? 4930 : -4930));
+    }
+}
+
+static void ay_check_envelope(const int16_t *pcm, uint64_t start, uint64_t end,
+                              uint64_t divider_start, unsigned period, unsigned shape)
+{
+    static const int16_t levels[] = {
+        0, 24, 36, 53, 77, 112, 164, 240,
+        350, 510, 745, 1088, 1587, 2316, 3379, 4930
+    };
+    const uint64_t origin = (ay_write_tick(divider_start) - 1) / 32;
+    const uint64_t divider = period != 0 ? 2 * period : 1;
+    const uint64_t steps_before = ((ay_write_tick(start) - 1) / 32 - origin) / divider;
+    const size_t first = ay_samples_before(start);
+    const size_t after = ay_samples_before(ay_write_tick(end));
+    CHECK(after > first);
+    for (size_t sample = first; sample < after; ++sample) {
+        const uint64_t steps = (ay_sample_tick(sample) / 32 - origin) / divider;
+        const unsigned value = ay_envelope_level(shape, (unsigned)(steps - steps_before));
+        if (pcm[sample] != levels[value]) {
+            fprintf(stderr, "AY envelope %u at tick %llu: got %d, expected %d\n",
+                    shape, (unsigned long long)ay_sample_tick(sample), pcm[sample], levels[value]);
+            exit(EXIT_FAILURE);
+        }
+    }
+}
+
+static fixture read_ay_fixture(const char *path)
+{
+    fixture image = {0};
+    FILE *file = fopen(path, "rb");
+    CHECK(file != NULL);
+    image.size = fread(image.bytes, 1, sizeof(image.bytes), file);
+    CHECK(image.size > 0 && image.size < sizeof(image.bytes) && feof(file));
+    CHECK(!ferror(file));
+    CHECK(fclose(file) == 0);
+    return image;
+}
+
+static void ay_marker_ticks(const fixture *image, uint64_t ticks[AY_MARKER_COUNT])
+{
+    gx4000 *machine = boot(image);
+    for (unsigned marker = AY_SILENCE; marker < AY_MARKER_COUNT; ++marker) {
+        while (gx4000_diagnostic_ram(machine, AY_MARKER) != marker &&
+               gx4000_diagnostic_ticks(machine) < AY_CAPTURE_TICKS)
+            CHECK(gx4000_advance(machine, 1));
+        CHECK(gx4000_diagnostic_ram(machine, AY_MARKER) == marker);
+        ticks[marker] = gx4000_diagnostic_ticks(machine);
+    }
+    gx4000_destroy(machine);
+}
+
+static void ay_native_test(const char *path)
+{
+    const fixture generated = make_ay_cartridge();
+    const fixture image = read_ay_fixture(path);
+    CHECK(image.size == generated.size);
+    CHECK(memcmp(image.bytes, generated.bytes, image.size) == 0);
+
+    int16_t reference[AY_CAPTURE_SAMPLES], capture[AY_CAPTURE_SAMPLES];
+    gx4000 *machine = boot(&image);
+    size_t count = 0;
+    CHECK(gx4000_advance_audio(machine, AY_CAPTURE_TICKS, reference, AY_CAPTURE_SAMPLES, &count));
+    CHECK(count == AY_CAPTURE_SAMPLES);
+
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance_audio(machine, AY_CAPTURE_TICKS, capture, AY_CAPTURE_SAMPLES, &count));
+    CHECK(count == AY_CAPTURE_SAMPLES && memcmp(reference, capture, sizeof(reference)) == 0);
+
+    CHECK(gx4000_reset(machine));
+    const uint32_t partitions[] = {83, 1, 31, 97, 32771, 65519, 131071};
+    uint32_t advanced = 0;
+    size_t used = 0;
+    for (size_t i = 0; i < sizeof(partitions) / sizeof(*partitions); ++i) {
+        CHECK(gx4000_advance_audio(machine, partitions[i], capture + used,
+                                   AY_CAPTURE_SAMPLES - used, &count));
+        advanced += partitions[i];
+        used += count;
+    }
+    CHECK(gx4000_advance_audio(machine, AY_CAPTURE_TICKS - advanced, capture + used,
+                               AY_CAPTURE_SAMPLES - used, &count));
+    CHECK(used + count == AY_CAPTURE_SAMPLES && memcmp(reference, capture, sizeof(reference)) == 0);
+
+    CHECK(gx4000_reset(machine));
+    const uint32_t prefix = 123457;
+    CHECK(gx4000_advance(machine, prefix));
+    const size_t prefix_samples = ay_samples_before(prefix + 1);
+    CHECK(gx4000_advance_audio(machine, AY_CAPTURE_TICKS - prefix, capture,
+                               AY_CAPTURE_SAMPLES - prefix_samples, &count));
+    CHECK(count == AY_CAPTURE_SAMPLES - prefix_samples &&
+          memcmp(capture, reference + prefix_samples, count * sizeof(*reference)) == 0);
+
+    uint64_t marker[AY_MARKER_COUNT] = {0};
+    ay_marker_ticks(&image, marker);
+    for (size_t sample = 0; sample < ay_samples_before(marker[AY_SILENCE]); ++sample)
+        CHECK(reference[sample] == 0);
+    ay_check_noise(reference, marker);
+    ay_check_envelope(reference, marker[AY_SLOW_DECAY], marker[AY_ZERO_DIVIDER], marker[AY_SLOW_DECAY], 256, 0);
+    ay_check_envelope(reference, marker[AY_ZERO_SAW], marker[AY_NORMAL_DIVIDER], marker[AY_ZERO_SAW], 0, 8);
+    ay_check_envelope(reference, marker[AY_ATTACK_HOLD], marker[AY_TRIANGLE], marker[AY_NORMAL_DIVIDER], 50, 13);
+    ay_check_envelope(reference, marker[AY_TRIANGLE], marker[AY_SAW], marker[AY_TRIANGLE], 50, 14);
+    ay_check_envelope(reference, marker[AY_SAW], marker[AY_RETRIGGER], marker[AY_TRIANGLE], 50, 8);
+    ay_check_envelope(reference, marker[AY_RETRIGGER], marker[AY_DECAY], marker[AY_TRIANGLE], 50, 8);
+    ay_check_envelope(reference, marker[AY_DECAY], marker[AY_FIXED_B] - 3 * AY_WRITE_TICKS, marker[AY_TRIANGLE], 50, 0);
+
+    const size_t fixed_first = ay_samples_before(marker[AY_FIXED_B]);
+    const size_t fixed_after = ay_samples_before(marker[AY_END]);
+    const uint64_t before_fixed_period = (ay_write_tick(marker[AY_FIXED_B]) - 3 * AY_WRITE_TICKS - 1) / 32;
+    for (size_t sample = fixed_first; sample < fixed_after; ++sample) {
+        const uint64_t events = ay_sample_tick(sample) / 32;
+        const bool tone_high = ((before_fixed_period + (events - before_fixed_period) / 125) & 1) != 0;
+        CHECK(reference[sample] == (tone_high ? 112 : -112));
+    }
+    gx4000_destroy(machine);
+    puts("authored AY noise, envelope timing, restart, and deterministic PCM verified");
+}
+
 static void expect_pixel(const gx4000_frame *frame, unsigned x, unsigned y,
                          uint8_t r, uint8_t g, uint8_t b)
 {
@@ -765,6 +1055,15 @@ int main(int argc, char **argv)
     if (argc == 3 && strcmp(argv[1], "emit-timing") == 0) {
         const fixture image = make_timing_cartridge();
         emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "emit-ay") == 0) {
+        const fixture image = make_ay_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "ay") == 0) {
+        ay_native_test(argv[2]);
         return EXIT_SUCCESS;
     }
     CHECK(argc == 2);
