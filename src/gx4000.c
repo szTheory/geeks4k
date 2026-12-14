@@ -29,6 +29,9 @@ typedef struct {
     unsigned line;
     unsigned hsync_remaining;
     unsigned start;
+    unsigned start_row;
+    uint16_t next_split_address;
+    bool split_pending;
     unsigned front;
     uint64_t frame_number;
     uint64_t frame_start;
@@ -317,7 +320,7 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
                    line * GX4000_RGB_STRIDE + column * 16 * 3;
     const unsigned row = line / character_height;
     const bool visible = column < crtc->reg[1] && row < (crtc->reg[6] & 127);
-    const unsigned ma = crtc->start + row * crtc->reg[1] + column;
+    const unsigned ma = crtc->start + (row - crtc->start_row) * crtc->reg[1] + column;
     const uint16_t address = screen_address(ma, line % character_height);
     uint8_t pens[16];
     if (visible) {
@@ -369,7 +372,19 @@ static void clock_crtc(gx4000_hardware *hw)
     if (crtc->drawing && crtc->column < GX4000_VIDEO_WIDTH / 16 &&
         crtc->line < GX4000_VIDEO_HEIGHT)
         draw_character(hw, character_height);
-    if (++crtc->column > crtc->reg[0]) {
+    ++crtc->column;
+    if (crtc->column == crtc->reg[1] && hw->asic.unlocked && hw->asic.split_line != 0) {
+        const unsigned row = crtc->line / character_height;
+        const unsigned raster = crtc->line % character_height;
+        const unsigned compare_line = ((row & 31) << 3) | (raster & 7);
+        if (compare_line == hw->asic.split_line) {
+            /* Latch SSA at the end of displayed characters. It takes effect
+             * on the next line without resetting the CRTC raster counter. */
+            crtc->next_split_address = hw->asic.split_address;
+            crtc->split_pending = true;
+        }
+    }
+    if (crtc->column > crtc->reg[0]) {
         crtc->column = 0;
         if (++crtc->line >= frame_height) {
             crtc->line = 0;
@@ -380,8 +395,14 @@ static void clock_crtc(gx4000_hardware *hw)
             }
             crtc->drawing = crtc->reg[1] != 0 && (crtc->reg[6] & 127) != 0;
             crtc->start = ((crtc->reg[12] & 63) << 8) | crtc->reg[13];
+            crtc->start_row = 0;
+            crtc->split_pending = false;
             if (crtc->drawing)
                 memset(crtc->pixels[crtc->front ^ 1u], 0, FRAME_BYTES);
+        } else if (crtc->split_pending) {
+            crtc->start = crtc->next_split_address;
+            crtc->start_row = crtc->line / character_height;
+            crtc->split_pending = false;
         }
         if (crtc->line == (crtc->reg[7] & 127) * character_height)
             hw->irq_vsync_delay = 2;

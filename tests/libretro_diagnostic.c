@@ -524,16 +524,45 @@ static void test_audio(const retro_core *core, const char *path, unsigned runs)
     gx4000_destroy(native);
 }
 
+static void test_screen_split(const retro_core *core, const char *path)
+{
+    uint8_t content[MAX_FIXTURE];
+    const size_t size = read_fixture(path, content);
+    gx4000 *native = gx4000_create();
+    CHECK(native != NULL && gx4000_load(native, content, size) == GX4000_OK);
+    CHECK(load_file(core, path));
+    for (unsigned interval = 1; interval <= 14; ++interval) {
+        run(core, 1);
+        CHECK(gx4000_advance(native, 64u * 312 * 4));
+        gx4000_frame frame;
+        if (!gx4000_get_frame(native, &frame)) {
+            CHECK(interval < 3 && host.pixels[0] == 0);
+            continue;
+        }
+        for (unsigned y = 0; y < HEIGHT; ++y) {
+            const uint8_t *pixel = frame.rgb + y * frame.stride;
+            for (unsigned x = 0; x < WIDTH; ++x, pixel += 3) {
+                const uint32_t expected = (uint32_t)pixel[0] << 16 |
+                                          (uint32_t)pixel[1] << 8 | pixel[2];
+                CHECK(host.pixels[y * WIDTH + x] == expected);
+            }
+        }
+    }
+    core->unload_game();
+    gx4000_destroy(native);
+}
+
 int main(int argc, char **argv)
 {
     const bool is_timing = argc == 5 && strcmp(argv[1], "--timing") == 0;
     const bool is_ay = argc == 4 && strcmp(argv[1], "--ay") == 0;
     const bool is_dma = argc == 4 && strcmp(argv[1], "--dma") == 0;
+    const bool is_split = argc == 4 && strcmp(argv[1], "--split") == 0;
     CHECK(is_timing || argc == 4);
     const char *mode = is_timing ? argv[2] : NULL;
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
-    if (is_ay || is_dma)
+    if (is_ay || is_dma || is_split)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -600,6 +629,10 @@ int main(int argc, char **argv)
         timing_run(&core, observe, mode, argv[4]);
         core.deinit();
         puts("timing diagnostic verified input witness, independent progress, completed frames and monotonic cadence");
+    } else if (is_split) {
+        test_screen_split(&core, argv[3]);
+        core.deinit();
+        puts("authored ASIC screen split frames match native output through libretro");
     } else if (is_ay || is_dma) {
         test_audio(&core, argv[3], is_dma ? 4 : AY_RUNS);
         core.deinit();

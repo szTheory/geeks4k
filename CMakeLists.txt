@@ -32,18 +32,20 @@ if(BUILD_TESTING)
         set(libretro_timing_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-timing.cpr")
         set(libretro_ay_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-ay.cpr")
         set(libretro_dma_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-dma.cpr")
+        set(libretro_split_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-split.cpr")
         add_custom_command(
             OUTPUT "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}"
-                "${libretro_ay_fixture}" "${libretro_dma_fixture}"
+                "${libretro_ay_fixture}" "${libretro_dma_fixture}" "${libretro_split_fixture}"
             COMMAND cartridge_diagnostic emit-av "${libretro_av_fixture}"
             COMMAND cartridge_diagnostic emit-asic "${libretro_asic_fixture}"
             COMMAND cartridge_diagnostic emit-timing "${libretro_timing_fixture}"
             COMMAND cartridge_diagnostic emit-ay "${libretro_ay_fixture}"
             COMMAND cartridge_diagnostic emit-dma "${libretro_dma_fixture}"
+            COMMAND cartridge_diagnostic emit-split "${libretro_split_fixture}"
             DEPENDS cartridge_diagnostic VERBATIM)
         add_custom_target(libretro_fixtures DEPENDS
             "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}"
-            "${libretro_ay_fixture}" "${libretro_dma_fixture}")
+            "${libretro_ay_fixture}" "${libretro_dma_fixture}" "${libretro_split_fixture}")
         add_executable(libretro_diagnostic tests/libretro_diagnostic.c)
         target_include_directories(libretro_diagnostic PRIVATE src)
         target_link_libraries(libretro_diagnostic PRIVATE geeks4k_machine ${CMAKE_DL_LIBS})
@@ -54,6 +56,9 @@ if(BUILD_TESTING)
         add_test(NAME gx4000_dma COMMAND cartridge_diagnostic dma "${libretro_dma_fixture}")
         add_test(NAME gx4000_libretro_dma COMMAND libretro_diagnostic --dma
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_dma_fixture}")
+        add_test(NAME gx4000_screen_split COMMAND cartridge_diagnostic split "${libretro_split_fixture}")
+        add_test(NAME gx4000_libretro_screen_split COMMAND libretro_diagnostic --split
+            "$<TARGET_FILE:geeks4k_libretro>" "${libretro_split_fixture}")
         add_test(NAME gx4000_libretro COMMAND libretro_diagnostic
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_av_fixture}" "${libretro_asic_fixture}")
         add_test(NAME gx4000_libretro_timing COMMAND libretro_diagnostic

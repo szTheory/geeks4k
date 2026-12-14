@@ -66,6 +66,12 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
             *color = (*color & 0xf00) | value;
     } else if (address == 0x6800) {
         asic->pri = value;
+    } else if (address == 0x6801) {
+        asic->split_line = value;
+    } else if (address == 0x6802) {
+        asic->split_address = ((value & 63) << 8) | (asic->split_address & 0xff);
+    } else if (address == 0x6803) {
+        asic->split_address = (asic->split_address & 0x3f00) | value;
     } else if (address == 0x6805) {
         asic->ivr = value;
     } else if (address == 0x6c00) {

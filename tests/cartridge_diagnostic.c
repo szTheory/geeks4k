@@ -316,6 +316,81 @@ static void map_asic(fixture *code)
     out_byte(code, 0x7f, 0xb8);
 }
 
+static void wait_vsync_edges(fixture *code, unsigned count)
+{
+    const uint8_t port[] = {0x01, 0x00, 0xf5}; /* LD BC,&F500 */
+    const uint8_t edge[] = {
+        0xed, 0x78, 0xe6, 1, 0x20, 0xfa, /* Wait while VSYNC is high. */
+        0xed, 0x78, 0xe6, 1, 0x28, 0xfa  /* Wait until VSYNC is high. */
+    };
+    append(code, port, sizeof(port));
+    for (unsigned i = 0; i < count; ++i)
+        append(code, edge, sizeof(edge));
+}
+
+static void split_structure(fixture *code, uint16_t beam, bool present)
+{
+    for (unsigned byte = 2; byte < 8; ++byte)
+        store_byte(code, beam + byte, present ? 0xff : 0);
+    for (unsigned raster = 1; raster <= 2; ++raster) {
+        const uint16_t posts = beam + raster * 0x800;
+        store_byte(code, posts + 2, present ? 0x80 : 0); /* x=16 */
+        store_byte(code, posts + 7, present ? 0x01 : 0); /* x=63 */
+    }
+}
+
+static fixture make_split_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3, halt = 0x76;
+    append(&code, &di, 1);
+    map_asic(&code);
+    out_byte(&code, 0x7f, 0x82); /* Mode 2 */
+    store_byte(&code, 0x6402, 0xf0); /* Bright red pen 1 */
+
+    /* The primary screen is at &C000. Controls straddle the split. */
+    store_byte(&code, 0xd050, 0x80); /* x=0, y=10, primary row 1, raster 2 */
+    store_byte(&code, 0xd850, 0x80); /* x=0, y=11 when split is disabled */
+    split_structure(&code, 0xd850, true);
+    for (unsigned bank = 0; bank < 2; ++bank) {
+        /* SSA=&2041 or &3041. Line 11 keeps CRTC raster 3. */
+        const uint16_t beam = (uint16_t)(0x9882 + 0x4000 * bank);
+        store_byte(&code, beam, 0x80); /* x=0 control */
+        split_structure(&code, beam, true);
+        /* y=16 advances one character row from SSA at raster 0. */
+        store_byte(&code, (uint16_t)(0x80d2 + 0x4000 * bank),
+                   bank == 0 ? 0x80 : 0x40);
+    }
+    store_byte(&code, 0x6801, 10);
+    store_byte(&code, 0x6802, 0x20);
+    store_byte(&code, 0x6803, 0x41);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+    crtc_write(&code, 4, 38);
+    crtc_write(&code, 7, 30);
+    crtc_write(&code, 9, 7);
+    crtc_write(&code, 12, 0x30);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+
+    wait_vsync_edges(&code, 2);
+    /* Rewrite the area below the control in the hidden primary screen. */
+    for (unsigned byte = 2; byte < 8; ++byte)
+        store_byte(&code, 0xd850 + byte, 0); /* Remove the beam first. */
+    wait_vsync_edges(&code, 1);
+    split_structure(&code, 0xd850, false);
+    wait_vsync_edges(&code, 1);
+    split_structure(&code, 0xd850, true);
+    wait_vsync_edges(&code, 1);
+    store_byte(&code, 0x6802, 0x30); /* Switch to the other complete buffer. */
+    wait_vsync_edges(&code, 5);
+    split_structure(&code, 0xd850, false);
+    store_byte(&code, 0x6801, 0); /* The structure leaves the authored scene. */
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
 static fixture make_dma_cartridge(void)
 {
     fixture code = {0};
@@ -1190,6 +1265,35 @@ static void legacy_irq_test(void)
     gx4000_destroy(machine);
 }
 
+static void split_native_test(const char *path)
+{
+    const fixture image = read_fixture(path);
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    CHECK(gx4000_advance(machine, 3 * PAL_FRAME_TICKS));
+    for (unsigned interval = 4; interval <= 14; ++interval) {
+        CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+        CHECK(gx4000_get_frame(machine, &frame));
+        const bool first_buffer = interval < 7;
+        const bool split = interval < 12;
+        const uint8_t structure = split ? 255 : 0;
+        expect_pixel(&frame, 0, 10, 255, 0, 0); /* Last line above the split. */
+        expect_pixel(&frame, 0, 11, 255, 0, 0); /* Control below the split. */
+        expect_pixel(&frame, 16, 10, 0, 0, 0);
+        for (unsigned x = 16; x < 64; ++x)
+            expect_pixel(&frame, x, 11, structure, 0, 0); /* Beam */
+        for (unsigned y = 12; y < 14; ++y) {
+            expect_pixel(&frame, 16, y, structure, 0, 0);
+            expect_pixel(&frame, 32, y, 0, 0, 0);
+            expect_pixel(&frame, 63, y, structure, 0, 0);
+        }
+        expect_pixel(&frame, 0, 16, first_buffer ? 255 : 0, 0, 0);
+        expect_pixel(&frame, 1, 16, split && !first_buffer ? 255 : 0, 0, 0);
+    }
+    gx4000_destroy(machine);
+    puts("authored ASIC screen split, buffer switch and ordinary removal verified");
+}
+
 static void emit(const fixture *image, const char *path)
 {
     FILE *file = fopen(path, "wb");
@@ -1201,6 +1305,15 @@ static void emit(const fixture *image, const char *path)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "emit-split") == 0) {
+        const fixture image = make_split_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "split") == 0) {
+        split_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
     if (argc == 3 && strcmp(argv[1], "emit-dma") == 0) {
         const fixture image = make_dma_cartridge();
         emit(&image, argv[2]);
