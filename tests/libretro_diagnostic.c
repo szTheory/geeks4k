@@ -496,7 +496,7 @@ static void test_controls(const retro_core *core, const char *path)
     core->deinit();
 }
 
-static void test_ay(const retro_core *core, const char *path)
+static void test_audio(const retro_core *core, const char *path, unsigned runs)
 {
     uint8_t content[MAX_FIXTURE];
     const size_t length = read_fixture(path, content);
@@ -512,7 +512,7 @@ static void test_ay(const retro_core *core, const char *path)
         core->set_audio_sample_batch(host.scalar_audio ? NULL : batch);
         CHECK(gx4000_reset(native));
         core->reset();
-        for (unsigned frame = 0; frame < AY_RUNS; ++frame) {
+        for (unsigned frame = 0; frame < runs; ++frame) {
             CHECK(gx4000_advance_audio(native, AY_RUN_TICKS, pcm,
                                        AY_RUN_CAPACITY, &host.expected_frames));
             host.expected_pcm = pcm;
@@ -528,11 +528,12 @@ int main(int argc, char **argv)
 {
     const bool is_timing = argc == 5 && strcmp(argv[1], "--timing") == 0;
     const bool is_ay = argc == 4 && strcmp(argv[1], "--ay") == 0;
+    const bool is_dma = argc == 4 && strcmp(argv[1], "--dma") == 0;
     CHECK(is_timing || argc == 4);
     const char *mode = is_timing ? argv[2] : NULL;
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
-    if (is_ay)
+    if (is_ay || is_dma)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -599,10 +600,11 @@ int main(int argc, char **argv)
         timing_run(&core, observe, mode, argv[4]);
         core.deinit();
         puts("timing diagnostic verified input witness, independent progress, completed frames and monotonic cadence");
-    } else if (is_ay) {
-        test_ay(&core, argv[3]);
+    } else if (is_ay || is_dma) {
+        test_audio(&core, argv[3], is_dma ? 4 : AY_RUNS);
         core.deinit();
-        puts("authored AY PCM matches native output through both libretro callback paths");
+        printf("authored %s PCM matches native output through both libretro callback paths\n",
+               is_dma ? "ASIC DMA" : "AY");
     } else {
         boot_test(&core, argv[2]);
         test_controls(&core, argv[3]);

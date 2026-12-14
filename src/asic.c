@@ -41,7 +41,7 @@ uint8_t gx4000_asic_read(const gx4000_asic *asic, uint16_t address)
         return (uint8_t)(color >> ((address & 1) * 8));
     }
     if (address == 0x6c0f)
-        return asic->raster_acknowledged ? 0x80 : 0;
+        return (asic->raster_acknowledged ? 0x80 : 0) | asic->dma_enabled;
     return 0xff;
 }
 
@@ -68,7 +68,40 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
         asic->pri = value;
     } else if (address == 0x6805) {
         asic->ivr = value;
+    } else if (address == 0x6c00) {
+        asic->dma_address = (asic->dma_address & 0xff00) | (value & 0xfe);
+    } else if (address == 0x6c01) {
+        asic->dma_address = (asic->dma_address & 0xff) | ((uint16_t)value << 8);
+    } else if (address == 0x6c0f) {
+        asic->dma_enabled = (value & 1) != 0;
+        if (!asic->dma_enabled)
+            asic->dma_delay = 0;
     }
+}
+
+void gx4000_asic_dma_hsync(gx4000_asic *asic)
+{
+    /* Channel 0 executes after the dead and fetch character cycles.
+     * Collapse the transfer to one event for the no-contention case. */
+    if (asic->dma_enabled)
+        asic->dma_delay = 2;
+}
+
+bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load)
+{
+    if (asic->dma_delay == 0 || --asic->dma_delay != 0)
+        return false;
+
+    const uint16_t address = asic->dma_address;
+    const uint16_t command = ram[address] | ((uint16_t)ram[address + 1] << 8);
+    asic->dma_address += 2;
+    if (command == 0x4020)
+        asic->dma_enabled = false;
+    if (command >= 0x1000)
+        return false; /* NOP, STOP and commands outside the supported list. */
+
+    *load = command;
+    return true;
 }
 
 void gx4000_asic_overlay(const gx4000_asic *asic, unsigned x, unsigned y,

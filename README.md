@@ -15,14 +15,17 @@ The tests exercise a cold reset into cartridge bank 0, two upper ROM banks,
 CRTC-driven pixels, both digital pads, console Pause, and a 500 Hz AY tone
 in signed 48 kHz PCM. The enhanced fixture checks an unlocked ASIC palette,
 a pad-driven sprite and both legacy and programmable raster interrupts. The
-AY fixture checks programmable noise, mixer gating and volume envelopes,
-and compares native PCM with both libretro stereo callback paths. The tests
+AY fixture checks programmable noise, mixer gating and volume envelopes. The
+sound DMA fixture checks one channel 0 list from guest RAM, including
+HSYNC-relative AY updates, guest stop and resume, and command STOP. Both
+fixtures compare native PCM with both libretro stereo callback paths. The tests
 compare equivalent amounts of guest work across different call boundaries
 and check that rejected CPR loads preserve the running machine.
 
 The diagnostic uses a nominal PAL clock, a cropped 640×200 legacy display,
-and digital AY audio. Sound DMA, analog output, GX4000 game compatibility,
-host pacing, and exact hardware timing are outside these checks.
+and digital AY audio. DMA coverage is limited to channel 0 LOAD, NOP and STOP
+without contention. Analog output, GX4000 game compatibility, host pacing
+and exact hardware timing are outside these checks.
 
 ## Local libretro core
 

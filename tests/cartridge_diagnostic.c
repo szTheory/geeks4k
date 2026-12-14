@@ -21,6 +21,15 @@ enum {
     AY_WRITE_TICKS = 6 * 29,
     FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
     AY_MARKER = 0x9100,
+    DMA_MARKER = 0x9110,
+    DMA_ACTIVE = 0x9111,
+    DMA_INACTIVE = 0x9112,
+    DMA_RESUMED = 0x9113,
+    DMA_FINISHED = 0x9114,
+    DMA_SELECTED_AY = 0x9115,
+    DMA_LINE_TICKS = 64 * 4,
+    DMA_MUTE_COMMAND = 32,
+    DMA_CAPTURE_TICKS = 4 * PAL_FRAME_TICKS,
     READBACK = 0x9000,
     PAD_READBACK = 0x9002,
     PAD2_READBACK = 0x9003,
@@ -296,6 +305,72 @@ static void read_matrix(fixture *code, uint8_t row, uint16_t destination)
     append(code, instructions, sizeof(instructions));
 }
 
+static void map_asic(fixture *code)
+{
+    const uint8_t unlock[] = {
+        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0xee
+    };
+    for (size_t i = 0; i < sizeof(unlock); ++i)
+        out_byte(code, 0xbc, unlock[i]);
+    out_byte(code, 0x7f, 0xb8);
+}
+
+static fixture make_dma_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+
+    /* Channel A is a 500 Hz tone. Only DMA sets its volume. */
+    out_byte(&code, 0xf7, 0x82);
+    ay_write(&code, 0, 125);
+    ay_write(&code, 7, 0x3e);
+    ay_select(&code, 0);
+    out_byte(&code, 0xf7, 0x92);
+
+    /* Base RAM remains the source after this page is covered by ASIC RAM. */
+    for (unsigned i = 0; i <= DMA_MUTE_COMMAND + 2; ++i) {
+        uint16_t command = 0x4000;
+        switch (i) {
+        case 0: command = 0x080f; break;
+        case 2: command = 0x0809; break;
+        case DMA_MUTE_COMMAND: command = 0x0800; break;
+        case DMA_MUTE_COMMAND + 1: command = 0x4020; break;
+        case DMA_MUTE_COMMAND + 2: command = 0x080f; break;
+        }
+        const uint16_t address = 0x4000 + 2 * i;
+        store_byte(&code, address, (uint8_t)command);
+        store_byte(&code, address + 1, (uint8_t)(command >> 8));
+    }
+    store_byte(&code, DMA_INACTIVE, 0xff);
+    store_byte(&code, DMA_FINISHED, 0xff);
+    map_asic(&code);
+    store_byte(&code, 0x6c00, 1); /* The ASIC ignores the odd address bit. */
+    store_byte(&code, 0x6c01, 0x40);
+    store_byte(&code, DMA_MARKER, 1);
+    store_byte(&code, 0x6c0f, 1);
+    copy_byte(&code, 0x6c0f, DMA_ACTIVE);
+    ay_wait_loops(&code, 40);
+    store_byte(&code, DMA_MARKER, 2);
+    store_byte(&code, 0x6c0f, 0);
+    copy_byte(&code, 0x6c0f, DMA_INACTIVE);
+    read_matrix(&code, 0, DMA_SELECTED_AY);
+    out_byte(&code, 0xf6, 0);
+    ay_wait_loops(&code, 6000);
+    store_byte(&code, DMA_MARKER, 3);
+    store_byte(&code, 0x6c0f, 1);
+    copy_byte(&code, 0x6c0f, DMA_RESUMED);
+    ay_wait_loops(&code, 600);
+    copy_byte(&code, 0x6c0f, DMA_FINISHED);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
 static void marker_state(fixture *code, uint16_t source, uint8_t mask, unsigned sprite)
 {
     const uint8_t reg = 4 + 8 * sprite;
@@ -335,13 +410,7 @@ static fixture make_asic_cartridge(uint8_t target, bool markers)
     store_byte(&code, 0x6400, 0x6a);
     copy_byte(&code, 0x6400, LOCKED_RAM);
 
-    const uint8_t unlock[] = {
-        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
-        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0xee
-    };
-    for (size_t i = 0; i < sizeof(unlock); ++i)
-        out_byte(&code, 0xbc, unlock[i]);
-    out_byte(&code, 0x7f, 0xb8);
+    map_asic(&code);
     copy_byte(&code, 0x6400, FRESH_PALETTE);
     store_byte(&code, 0x6400, 0xa3); /* Pen 0 RGB AA 99 33 */
     store_byte(&code, 0x6401, 0x09);
@@ -832,7 +901,7 @@ static void ay_check_envelope(const int16_t *pcm, uint64_t start, uint64_t end,
     }
 }
 
-static fixture read_ay_fixture(const char *path)
+static fixture read_fixture(const char *path)
 {
     fixture image = {0};
     FILE *file = fopen(path, "rb");
@@ -842,6 +911,96 @@ static fixture read_ay_fixture(const char *path)
     CHECK(!ferror(file));
     CHECK(fclose(file) == 0);
     return image;
+}
+
+static uint64_t dma_first_slot(const gx4000 *machine, uint64_t marker_tick)
+{
+    /* R2=46, one character every four ticks. Each guest marker store
+     * precedes its DCSR store by LD A,n + LD (nn),A = 20 Z80 ticks. */
+    const unsigned column = gx4000_diagnostic_character(machine);
+    uint64_t edge = marker_tick - marker_tick % 4 + ((46 + 64 - column) % 64) * 4;
+    if (edge < marker_tick + 20)
+        edge += DMA_LINE_TICKS;
+    return edge + 8;
+}
+
+static void dma_native_test(const char *path)
+{
+    enum { PCM_CAPACITY = DMA_CAPTURE_TICKS * 48 / 4000 };
+    const fixture image = read_fixture(path);
+    const fixture generated = make_dma_cartridge();
+    CHECK(image.size == generated.size && memcmp(image.bytes, generated.bytes, image.size) == 0);
+    gx4000 *machine = boot(&image);
+    int16_t pcm[PCM_CAPACITY], replay[PCM_CAPACITY];
+    size_t count = 0;
+    unsigned marker = 0;
+    uint64_t loud = 0, quiet = 0, mute = 0;
+    unsigned commands_before_stop = 0;
+
+    for (uint64_t tick = 1; tick <= DMA_CAPTURE_TICKS; ++tick) {
+        size_t n;
+        CHECK(gx4000_advance_audio(machine, 1, pcm + count, PCM_CAPACITY - count, &n));
+        count += n;
+        const unsigned next_marker = gx4000_diagnostic_ram(machine, DMA_MARKER);
+        if (next_marker != marker) {
+            CHECK(next_marker == marker + 1 && next_marker <= 3);
+            marker = next_marker;
+            if (marker == 1) {
+                loud = dma_first_slot(machine, tick);
+                quiet = loud + 2 * DMA_LINE_TICKS;
+            } else if (marker == 2) {
+                CHECK(quiet < tick);
+                commands_before_stop = 1 + (unsigned)((tick + 19 - loud) / DMA_LINE_TICKS);
+                CHECK(commands_before_stop <= DMA_MUTE_COMMAND);
+            } else {
+                mute = dma_first_slot(machine, tick) +
+                       (DMA_MUTE_COMMAND - commands_before_stop) * DMA_LINE_TICKS;
+            }
+        }
+        const uint8_t expected = loud == 0 || tick < loud || (mute != 0 && tick >= mute)
+                               ? 0 : tick < quiet ? 15 : 9;
+        const uint8_t actual = gx4000_diagnostic_ay_volume_a(machine);
+        if (actual != expected) {
+            fprintf(stderr, "DMA AY volume at tick %llu: got %u, expected %u\n",
+                    (unsigned long long)tick, (unsigned)actual, (unsigned)expected);
+            exit(EXIT_FAILURE);
+        }
+    }
+    CHECK(marker == 3 && mute < DMA_CAPTURE_TICKS);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_ACTIVE) == 1);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_INACTIVE) == 0);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_RESUMED) == 1);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_FINISHED) == 0);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_SELECTED_AY) == 125);
+    CHECK(count == PCM_CAPACITY);
+
+    bool positive = false, negative = false;
+    for (size_t i = 0; i < count; ++i) {
+        const uint64_t tick = ay_sample_tick(i);
+        const int expected = tick < loud || tick >= mute ? 0 : tick < quiet ? 4930 : 510;
+        CHECK(abs(pcm[i]) == expected);
+        positive |= pcm[i] == 510;
+        negative |= pcm[i] == -510;
+    }
+    CHECK(positive && negative);
+
+    /* Reset while channel 0 is enabled after a discarded-audio advance. */
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, (uint32_t)loud));
+    CHECK(gx4000_diagnostic_ay_volume_a(machine) == 15);
+    CHECK(gx4000_reset(machine));
+    size_t first, second;
+    CHECK(gx4000_advance_audio(machine, DMA_CAPTURE_TICKS, replay, PCM_CAPACITY, &first));
+    CHECK(first == count && memcmp(pcm, replay, count * sizeof(*pcm)) == 0);
+    CHECK(gx4000_reset(machine));
+    const uint32_t split = (uint32_t)loud + 1;
+    CHECK(gx4000_advance_audio(machine, split, replay, PCM_CAPACITY, &first));
+    CHECK(gx4000_advance_audio(machine, DMA_CAPTURE_TICKS - split, replay + first,
+                               PCM_CAPACITY - first, &second));
+    CHECK(first + second == count && memcmp(pcm, replay, count * sizeof(*pcm)) == 0);
+    gx4000_destroy(machine);
+    printf("ASIC DMA verified AY changes at ticks %llu, %llu and %llu with guest stop and resume\n",
+           (unsigned long long)loud, (unsigned long long)quiet, (unsigned long long)mute);
 }
 
 static void ay_marker_ticks(const fixture *image, uint64_t ticks[AY_MARKER_COUNT])
@@ -860,7 +1019,7 @@ static void ay_marker_ticks(const fixture *image, uint64_t ticks[AY_MARKER_COUNT
 static void ay_native_test(const char *path)
 {
     const fixture generated = make_ay_cartridge();
-    const fixture image = read_ay_fixture(path);
+    const fixture image = read_fixture(path);
     CHECK(image.size == generated.size);
     CHECK(memcmp(image.bytes, generated.bytes, image.size) == 0);
 
@@ -1042,6 +1201,15 @@ static void emit(const fixture *image, const char *path)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "emit-dma") == 0) {
+        const fixture image = make_dma_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "dma") == 0) {
+        dma_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
     if (argc == 3 && strcmp(argv[1], "emit-av") == 0) {
         const fixture image = make_cartridge(0xb5, 0x80);
         emit(&image, argv[2]);

@@ -166,6 +166,17 @@ static void gate_array_write(gx4000_hardware *hw, uint8_t value)
     }
 }
 
+static void psg_write(gx4000_psg *psg, unsigned reg, uint8_t value)
+{
+    psg->reg[reg] = value;
+    if (reg == 13) {
+        /* Shape writes restart the ramp and preserve the divider. */
+        psg->envelope_step = 15;
+        psg->envelope_attack = (value & 4) != 0 ? 15 : 0;
+        psg->envelope_holding = false;
+    }
+}
+
 static void ppi_drive_psg(gx4000_hardware *hw)
 {
     gx4000_ppi *ppi = &hw->ppi;
@@ -175,13 +186,7 @@ static void ppi_drive_psg(gx4000_hardware *hw)
         return;
     switch (ppi->c >> 6) {
     case 2:
-        psg->reg[psg->selected] = value;
-        if (psg->selected == 13) {
-            /* Shape writes restart the ramp and preserve the divider. */
-            psg->envelope_step = 15;
-            psg->envelope_attack = (value & 4) != 0 ? 15 : 0;
-            psg->envelope_holding = false;
-        }
+        psg_write(psg, psg->selected, value);
         break;
     case 3:
         psg->selected = value & 15;
@@ -383,9 +388,13 @@ static void clock_crtc(gx4000_hardware *hw)
     }
     if (crtc->hsync_remaining != 0 && --crtc->hsync_remaining == 0)
         clock_irq_divider(hw);
+    uint16_t load;
+    if (gx4000_asic_dma_clock(&hw->asic, hw->ram, &load))
+        psg_write(&hw->psg, load >> 8, (uint8_t)load);
     if (crtc->hsync_remaining == 0 && crtc->column == crtc->reg[2]) {
         const unsigned width = crtc->reg[3] & 15;
         crtc->hsync_remaining = width == 0 ? 16 : width;
+        gx4000_asic_dma_hsync(&hw->asic);
         if (hw->asic.pri != 0 && crtc->line == hw->asic.pri)
             raise_raster_irq(hw);
     }
@@ -585,4 +594,14 @@ size_t gx4000_diagnostic_fetches(const gx4000 *machine, gx4000_fetch *out)
 gx4000_raster_irq gx4000_diagnostic_irq(const gx4000 *machine)
 {
     return machine->hw.raster_irq;
+}
+
+unsigned gx4000_diagnostic_character(const gx4000 *machine)
+{
+    return machine->hw.crtc.column;
+}
+
+uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine)
+{
+    return machine->hw.psg.reg[8];
 }
