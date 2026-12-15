@@ -451,6 +451,9 @@ static void clock_cpu(gx4000 *machine)
             hw->trace[hw->fetched++] = hw->released;
     }
     pins = z80_tick(&hw->cpu, pins);
+    /* Reads and writes take effect on the tick that requests them, which can be
+     * before WAIT releases. Where hardware places the access within a stretched
+     * cycle is unverified and can move a mid-line change by one character. */
     const uint16_t address = Z80_GET_ADDR(pins);
 
     if ((pins & (Z80_MREQ | Z80_RD)) == (Z80_MREQ | Z80_RD)) {

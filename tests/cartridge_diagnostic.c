@@ -1028,6 +1028,8 @@ static void dma_native_test(const char *path)
                 quiet = loud + 2 * DMA_LINE_TICKS;
             } else if (marker == 2) {
                 CHECK(quiet < tick);
+                /* The marker is seen one tick after its write, and the DCSR
+                 * store follows that write by 24 ticks. */
                 commands_before_stop = 1 + (unsigned)((tick + 23 - loud) / DMA_LINE_TICKS);
                 CHECK(commands_before_stop <= DMA_MUTE_COMMAND);
             } else {

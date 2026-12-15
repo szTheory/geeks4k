@@ -22,8 +22,10 @@ fixtures compare native PCM with both libretro stereo callback paths. The tests
 compare equivalent amounts of guest work across different call boundaries
 and check that rejected CPR loads preserve the running machine. The wait
 state witness times instructions, unaligned pairs and IM1 acknowledge against
-published Amstrad CPC timings and CPC hardware measurements. Applying them to
-the GX4000 is an inference.
+published Amstrad CPC timings and CPC hardware measurements. The shorter IM1
+acknowledge after some instructions is inferred from CPC IM 2 measurements.
+Applying any of these timings to the GX4000 is an inference. Where memory and
+I/O accesses land within a stretched cycle is unverified.
 
 The diagnostic uses a nominal PAL clock, a cropped 640×200 legacy display,
 and digital AY audio. DMA coverage is limited to channel 0 LOAD, NOP and STOP
