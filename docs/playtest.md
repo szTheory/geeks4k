@@ -123,11 +123,11 @@ includes its source revision and checksums so feedback can identify the
 exact build.
 
 The experimental build covers the stock digital console, a nominal PAL
-raster, AY tones with noise and volume envelopes, one sound DMA channel and
-gate array CPU wait states. The wait timings are Amstrad CPC values and
-applying them to the GX4000 is an inference. Where memory and I/O accesses
-land within a stretched cycle is unverified. The release check uses the
-bundled cartridges in a headless Linux libretro frontend. Steam Deck
-RetroArch, commercial compatibility, exact hardware timing, sound DMA cycle
-stealing, DMA interrupts, the other two DMA channels and save states remain
-open.
+raster, AY tones with noise and volume envelopes and gate array CPU wait
+states. Sound DMA covers only the load, no-op and stop commands on channel 0.
+The wait timings are Amstrad CPC values and applying them to the GX4000 is an
+inference. Where memory and I/O accesses land within a stretched cycle is
+unverified. The release check uses the bundled cartridges in a headless Linux
+libretro frontend. Steam Deck RetroArch, commercial compatibility, exact
+hardware timing, ASIC soft scroll, the other sound DMA commands and channels,
+DMA interrupts and cycle stealing and save states remain open.
