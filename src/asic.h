@@ -15,6 +15,8 @@ typedef struct {
 
 typedef struct {
     uint16_t address;
+    uint16_t loop_address;
+    uint16_t loops; /* Jumps LOOP still has to take. */
     uint16_t pause; /* Prescaled units left before the next instruction. */
     uint8_t prescaler;
     uint8_t prescaler_count;

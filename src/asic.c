@@ -131,8 +131,18 @@ bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load
         channel->pause = command & 0x0fff;
         channel->prescaler_count = 0;
         break;
-    default:
-        if (command == 0x4020)
+    case 2: /* REPEAT; a count of zero keeps the current loop. */
+        if ((command & 0x0fff) != 0) {
+            channel->loops = command & 0x0fff;
+            channel->loop_address = channel->address;
+        }
+        break;
+    case 4: /* Control bits combine; INT is ignored. */
+        if ((command & 0x0001) != 0 && channel->loops != 0) {
+            --channel->loops;
+            channel->address = channel->loop_address;
+        }
+        if ((command & 0x0020) != 0)
             asic->dma_enabled = false;
         break;
     }
