@@ -2907,6 +2907,38 @@ static void rom_select_native_test(const char *path)
     puts("upper ROM select 7 reads page 1; selections 128 to 255 read pages 0 to 31");
 }
 
+/* Write the native PCM of a fixture, little-endian whatever the host. */
+static void pcm_dump(const char *fixture_path, const char *out_path, const char *frames_text)
+{
+    char *end = NULL;
+    const unsigned long frames = strtoul(frames_text, &end, 10);
+    CHECK(end != frames_text && *end == '\0' && frames >= 1 && frames <= 64);
+    const fixture image = read_fixture(fixture_path);
+    gx4000 *machine = boot(&image);
+    const size_t capacity = (size_t)frames * PAL_FRAME_TICKS * GX4000_AUDIO_RATE / GX4000_TICK_RATE + 64;
+    int16_t *pcm = malloc(capacity * sizeof(*pcm));
+    uint8_t *bytes = malloc(capacity * 2);
+    CHECK(pcm != NULL && bytes != NULL);
+    size_t count = 0;
+    for (unsigned long frame = 0; frame < frames; ++frame) {
+        size_t n;
+        CHECK(gx4000_advance_audio(machine, PAL_FRAME_TICKS, pcm + count, capacity - count, &n));
+        count += n;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        bytes[2 * i] = (uint8_t)((uint16_t)pcm[i] & 0xff);
+        bytes[2 * i + 1] = (uint8_t)((uint16_t)pcm[i] >> 8);
+    }
+    FILE *file = fopen(out_path, "wb");
+    CHECK(file != NULL);
+    const size_t written = fwrite(bytes, 1, count * 2, file);
+    const int closed = fclose(file);
+    CHECK(written == count * 2 && closed == 0);
+    free(bytes);
+    free(pcm);
+    gx4000_destroy(machine);
+}
+
 static void emit(const fixture *image, const char *path)
 {
     FILE *file = fopen(path, "wb");
@@ -2961,6 +2993,10 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "rom-select") == 0) {
         rom_select_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 5 && strcmp(argv[1], "pcm") == 0) {
+        pcm_dump(argv[2], argv[3], argv[4]);
         return EXIT_SUCCESS;
     }
     if (argc == 3 && strcmp(argv[1], "emit-av") == 0) {
