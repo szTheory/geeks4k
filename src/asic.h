@@ -5,12 +5,21 @@
 #include <stdint.h>
 
 enum { GX4000_SPRITE_COUNT = 16, GX4000_SPRITE_SIZE = 16 };
+enum { GX4000_DMA_CHANNELS = 3 };
 
 typedef struct {
     uint16_t x;
     uint16_t y;
     uint8_t magnification;
 } gx4000_sprite;
+
+typedef struct {
+    uint16_t address;
+    uint16_t pause; /* Prescaled units left before the next instruction. */
+    uint8_t prescaler;
+    uint8_t prescaler_count;
+    bool prescaler_written; /* A 6C02h write not yet seen by HSYNC. */
+} gx4000_dma_channel;
 
 typedef struct {
     gx4000_sprite sprite[GX4000_SPRITE_COUNT];
@@ -25,7 +34,7 @@ typedef struct {
     uint8_t ivr;
     bool raster_pending;
     bool raster_acknowledged;
-    uint16_t dma_address;
+    gx4000_dma_channel dma[GX4000_DMA_CHANNELS]; /* Only channel 0 runs. */
     unsigned dma_delay;
     bool dma_enabled;
 } gx4000_asic;

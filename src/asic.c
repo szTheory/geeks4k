@@ -75,9 +75,12 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
     } else if (address == 0x6805) {
         asic->ivr = value;
     } else if (address == 0x6c00) {
-        asic->dma_address = (asic->dma_address & 0xff00) | (value & 0xfe);
+        asic->dma[0].address = (asic->dma[0].address & 0xff00) | (value & 0xfe);
     } else if (address == 0x6c01) {
-        asic->dma_address = (asic->dma_address & 0xff) | ((uint16_t)value << 8);
+        asic->dma[0].address = (asic->dma[0].address & 0xff) | ((uint16_t)value << 8);
+    } else if (address == 0x6c02) {
+        asic->dma[0].prescaler = value;
+        asic->dma[0].prescaler_written = true;
     } else if (address == 0x6c0f) {
         asic->dma_enabled = (value & 1) != 0;
         if (!asic->dma_enabled)
@@ -87,10 +90,28 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
 
 void gx4000_asic_dma_hsync(gx4000_asic *asic)
 {
-    /* Channel 0 executes after the dead and fetch character cycles.
-     * Collapse the transfer to one event for the no-contention case. */
-    if (asic->dma_enabled)
-        asic->dma_delay = 2;
+    gx4000_dma_channel *channel = &asic->dma[0];
+    const bool written = channel->prescaler_written;
+    channel->prescaler_written = false;
+    if (!asic->dma_enabled)
+        return; /* Pause state is frozen. */
+
+    if (channel->pause != 0) {
+        /* A prescaler write ends the unit in progress. */
+        if (written || channel->prescaler_count >= channel->prescaler) {
+            channel->prescaler_count = 0;
+            --channel->pause;
+        } else {
+            ++channel->prescaler_count;
+        }
+        if (channel->pause != 0)
+            return;
+    }
+
+    /* Channel 0 executes after the dead and fetch character cycles, on the
+     * same line a pause ends. Collapse the transfer to one event for the
+     * no-contention case. */
+    asic->dma_delay = 2;
 }
 
 bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load)
@@ -98,16 +119,24 @@ bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load
     if (asic->dma_delay == 0 || --asic->dma_delay != 0)
         return false;
 
-    const uint16_t address = asic->dma_address;
+    gx4000_dma_channel *channel = &asic->dma[0];
+    const uint16_t address = channel->address;
     const uint16_t command = ram[address] | ((uint16_t)ram[address + 1] << 8);
-    asic->dma_address += 2;
-    if (command == 0x4020)
-        asic->dma_enabled = false;
-    if (command >= 0x1000)
-        return false; /* NOP, STOP and commands outside the supported list. */
-
-    *load = command;
-    return true;
+    channel->address += 2;
+    switch (command >> 12) {
+    case 0: /* LOAD */
+        *load = command;
+        return true;
+    case 1: /* PAUSE; a count of zero is a no-op. */
+        channel->pause = command & 0x0fff;
+        channel->prescaler_count = 0;
+        break;
+    default:
+        if (command == 0x4020)
+            asic->dma_enabled = false;
+        break;
+    }
+    return false;
 }
 
 void gx4000_asic_overlay(const gx4000_asic *asic, unsigned x, unsigned y,
