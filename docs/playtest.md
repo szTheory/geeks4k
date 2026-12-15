@@ -1,11 +1,16 @@
 # geeks4k experimental playtest
 
+This bundle is geeks4k version 0.8.0, an experimental libretro core. The core
+reports that version to the frontend, so its core information should show it.
+It needs Linux x86_64 with GLIBC 2.14 or newer. These files have had
+no Steam Deck run, so the Steam Deck steps below have not been tried with them.
+
 ## Install on Steam Deck
 
 1. In Desktop Mode, download the Linux x86_64 playtest archive and its
    `.sha256` file into the same folder. In a terminal in that folder, run
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
-2. Extract the archive into its own folder. To check the core and both
+2. Extract the archive into its own folder. To check the core and all five
    cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
 3. Open RetroArch and find its cores folder in **Settings → Directory →
    Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
@@ -26,8 +31,23 @@ for help locating the cores directory.
   to move it. B and A light separate green markers for each connected pad.
   Start on port one lights the console Pause marker. These marks are small,
   so viewing the video at full screen helps.
+- `libretro-ay.cpr` shows a black screen. At start it plays a brief burst of
+  noise and volume changes lasting about a tenth of a second, then a very
+  quiet steady tone that is barely audible.
+- `libretro-dma.cpr` shows a black screen. At start it plays a very brief tick
+  lasting under a tenth of a second, then stays silent. The frontend's own
+  startup may hide the tick.
+- `libretro-split.cpr` is silent. It draws a red bar with two short legs near
+  the upper left, plus single red dots. After about 0.2 seconds the same shape
+  sits toward the right and stays there.
+
+Restart starts a cartridge again, so the AY and DMA start sounds should play
+again. This has not been observed in RetroArch.
 
 ## Measure an authored timing run
+
+Source checkout only: these commands need the repository's tools and a local
+build, and the playtest archive includes neither.
 
 Build the local diagnostic and run its verifier with the exact module, runner,
 and generated timing cartridge:
@@ -122,12 +142,23 @@ last action that worked, and any visible input or pacing issues. The bundle
 includes its source revision and checksums so feedback can identify the
 exact build.
 
+## Changes since v0.2.0
+
+- An authored guest timing diagnostic and a race comparison protocol.
+- AY noise and volume envelopes.
+- One ASIC sound DMA command list: load, no-op and stop on channel 0.
+- The ASIC screen split is honored during scanout.
+- Gate array CPU wait states.
+
+## Limits
+
 The experimental build covers the stock digital console, a nominal PAL
 raster, AY tones with noise and volume envelopes and gate array CPU wait
 states. Sound DMA covers only the load, no-op and stop commands on channel 0.
 The wait timings are Amstrad CPC values and applying them to the GX4000 is an
 inference. Where memory and I/O accesses land within a stretched cycle is
 unverified. The release check uses the bundled cartridges in a headless Linux
-libretro frontend. Steam Deck RetroArch, commercial compatibility, exact
-hardware timing, ASIC soft scroll, the other sound DMA commands and channels,
-DMA interrupts and cycle stealing and save states remain open.
+libretro frontend and supports no claim of commercial compatibility. Steam
+Deck RetroArch play, exact hardware timing, ASIC soft scroll, the other sound
+DMA commands and channels, DMA interrupts and cycle stealing and save states
+remain open.

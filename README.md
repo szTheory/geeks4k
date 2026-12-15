@@ -52,7 +52,8 @@ headless check leaves RetroArch and Steam Deck play qualification open.
 For a local milestone handoff, run
 `tools/package-playtest.sh build-libretro "$(git rev-parse HEAD)"` from the
 same clean source revision used for the build. The Linux bundle includes the
-verified core, two authored cartridges, checksums, and a [playtest guide](docs/playtest.md).
+verified core, five authored cartridges, checksums, and a [playtest guide](docs/playtest.md).
+The packager refuses a dirty tree or a commit ID other than HEAD.
 
 ## Optional libfuturo probe
 
