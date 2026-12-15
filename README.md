@@ -23,8 +23,8 @@ status at expected line numbers. A third cartridge with four stages runs all
 three channels together and covers start, stop, restart, status and the slot
 order, and a direct device test covers their per-channel state and boundary
 cases. A fourth authored cartridge selects upper ROM values through port DFxx
-and pins the page that the C000h window reads. The second, third and fourth
-cartridges are not part of the playtest bundle. The AY and all three sound DMA
+and pins the page that the C000h window reads. The second and third
+cartridges ship in the playtest bundle. The fourth stays in the source tree. The AY and all three sound DMA
 cartridges compare native PCM with both libretro stereo callback paths. The
 tests compare equivalent amounts of guest work across different call
 boundaries and check that rejected CPR loads preserve the running machine. The
@@ -84,7 +84,7 @@ headless check leaves RetroArch and Steam Deck play qualification open.
 For a local milestone handoff, run
 `tools/package-playtest.sh build-libretro "$(git rev-parse HEAD)"` from the
 same clean source revision used for the build. The Linux bundle includes the
-verified core, five authored cartridges, checksums, and a [playtest guide](docs/playtest.md).
+verified core, seven authored cartridges, checksums, and a [playtest guide](docs/playtest.md).
 The packager refuses a dirty tree or a commit ID other than HEAD.
 
 ## Optional libfuturo probe
