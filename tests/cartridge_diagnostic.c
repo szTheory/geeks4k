@@ -1851,7 +1851,7 @@ static void dma_multi_run(const char *name, uint32_t until, const dma_hit *hit, 
 {
     while (dma_multi_line_number < until) {
         const uint32_t line = dma_multi_line_number++;
-        dma_hit got[4], want[4];
+        dma_hit got[4] = {{0, 0, 0}}, want[4] = {{0, 0, 0}};
         size_t got_count = 0, want_count = 0;
         gx4000_asic_dma_hsync(&dma_device);
         dma_multi_hooks(line, 0);
