@@ -94,6 +94,10 @@ if(BUILD_TESTING)
             "${libretro_timing_fixture}")
         set_tests_properties(gx4000_libretro_timing PROPERTIES TIMEOUT 30)
         set_tests_properties(gx4000_libretro_timing_replay PROPERTIES TIMEOUT 120)
+        add_test(NAME gx4000_release_tooling
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_tooling.sh"
+            "$<TARGET_FILE_DIR:geeks4k_libretro>")
+        set_tests_properties(gx4000_release_tooling PROPERTIES TIMEOUT 300)
         file(GENERATE OUTPUT "$<TARGET_FILE_DIR:geeks4k_libretro>/playtest-build.txt"
             CONTENT "geeks4k ${GEEKS4K_VERSION}
 CMake ${CMAKE_VERSION}
