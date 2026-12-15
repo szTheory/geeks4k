@@ -18,7 +18,7 @@ enum {
     AY_RUNS = 32,
     PAL_FRAME_TICKS = 64 * 312 * 4,
     AY_CAPTURE_TICKS = AY_RUNS * PAL_FRAME_TICKS,
-    AY_WRITE_TICKS = 6 * 29,
+    AY_WRITE_TICKS = 6 * 36,
     FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
     AY_MARKER = 0x9100,
     DMA_MARKER = 0x9110,
@@ -743,8 +743,8 @@ static void boot_test(void)
     gx4000_frame frame;
     first_frame(machine, &frame);
     CHECK(gx4000_diagnostic_fetches(machine, trace) == GX4000_TRACE_LENGTH);
-    CHECK(trace[0].tick == 0 && trace[0].address == 0 && trace[0].opcode == 0xf3);
-    CHECK(trace[1].tick == 4 && trace[1].address == 1 && trace[1].opcode == 0x01);
+    CHECK(trace[0].tick == 4 && trace[0].address == 0 && trace[0].opcode == 0xf3);
+    CHECK(trace[1].tick == 8 && trace[1].address == 1 && trace[1].opcode == 0x01);
     CHECK(gx4000_diagnostic_ram(machine, READBACK) == 0x51);
     CHECK(gx4000_diagnostic_ram(machine, READBACK + 1) == 0xb5);
     CHECK(memcmp(frame.rgb, red_black, sizeof(red_black)) == 0);
@@ -917,10 +917,12 @@ static unsigned ay_envelope_level(unsigned shape, unsigned steps)
 
 static uint64_t ay_write_tick(uint64_t marker_tick)
 {
-    /* After the PPI write strobe, ay_write emits one final OUT sequence
-     * (29 ticks). The remainder of that strobe's OUT and the marker's
-     * LD A and LD (nn),A put the RAM write 50 ticks after the PSG write. */
-    return marker_tick - 50;
+    /* The PSG write is the strobe's port write at tick w, and the next
+     * instruction releases at w + 8. The final OUT sequence takes 36 ticks
+     * (LD BC,nn 3 us, LD A,n 2 us, OUT (C),A 4 us), the marker's LD A,n 8,
+     * and LD (nn),A writes RAM 12 ticks in. The marker is observed one tick
+     * after that write at w + 64, and this returns w + 1. */
+    return marker_tick - 64;
 }
 
 static void ay_check_noise(const int16_t *pcm, const uint64_t marker[AY_MARKER_COUNT])
@@ -991,10 +993,11 @@ static fixture read_fixture(const char *path)
 static uint64_t dma_first_slot(const gx4000 *machine, uint64_t marker_tick)
 {
     /* R2=46, one character every four ticks. Each guest marker store
-     * precedes its DCSR store by LD A,n + LD (nn),A = 20 Z80 ticks. */
+     * precedes its DCSR store by LD A,n + LD (nn),A, 2 + 4 = 6 us from
+     * write to write. */
     const unsigned column = gx4000_diagnostic_character(machine);
     uint64_t edge = marker_tick - marker_tick % 4 + ((46 + 64 - column) % 64) * 4;
-    if (edge < marker_tick + 20)
+    if (edge < marker_tick + 24)
         edge += DMA_LINE_TICKS;
     return edge + 8;
 }
@@ -1025,7 +1028,7 @@ static void dma_native_test(const char *path)
                 quiet = loud + 2 * DMA_LINE_TICKS;
             } else if (marker == 2) {
                 CHECK(quiet < tick);
-                commands_before_stop = 1 + (unsigned)((tick + 19 - loud) / DMA_LINE_TICKS);
+                commands_before_stop = 1 + (unsigned)((tick + 23 - loud) / DMA_LINE_TICKS);
                 CHECK(commands_before_stop <= DMA_MUTE_COMMAND);
             } else {
                 mute = dma_first_slot(machine, tick) +
@@ -1156,6 +1159,100 @@ static void ay_native_test(const char *path)
     puts("authored AY noise, envelope timing, restart, and deterministic PCM verified");
 }
 
+typedef struct {
+    const char *name;
+    uint8_t bytes[3];
+    uint8_t size;
+    uint8_t fetches; /* M1 cycles: two for a prefixed opcode. */
+    uint8_t us;      /* Published duration. */
+} wait_row;
+
+/* Program and expectations come from one table so they cannot drift. */
+static const wait_row wait_rows[] = {
+    {"NOP", {0x00}, 1, 1, 1},
+    {"LD r,n", {0x06, 0xff}, 2, 1, 2},
+    {"INC rr", {0x13}, 1, 1, 2}
+};
+
+enum { WAIT_ROWS = sizeof(wait_rows) / sizeof(wait_rows[0]) };
+
+/* starts receives each row's address and the address after the last row. */
+static fixture make_wait_cartridge(uint16_t starts[WAIT_ROWS + 1])
+{
+    fixture code = {0};
+    static const uint8_t zeros[256] = {0};
+    const uint8_t start[] = {0xf3, 0xc3, 0x00, 0x01}; /* DI; JP &0100 */
+    append(&code, start, sizeof(start));
+    append(&code, zeros, 0x38 - code.size);
+    const uint8_t handler = 0xc9; /* IM 1 handler: RET */
+    append(&code, &handler, 1);
+    append(&code, zeros, 0x100 - code.size);
+
+    const uint8_t setup[] = {
+        0x31, 0x00, 0x90, /* LD SP,&9000 */
+        0x21, 0x00, 0x80, /* LD HL,&8000 */
+        0x11, 0x00, 0x81, /* LD DE,&8100 */
+        0x01, 0xff, 0xff, /* LD BC,&FFFF */
+        0x3e, 0xff        /* LD A,&FF */
+    };
+    append(&code, setup, sizeof(setup));
+    for (size_t i = 0; i < WAIT_ROWS; ++i) {
+        starts[i] = (uint16_t)code.size;
+        append(&code, wait_rows[i].bytes, wait_rows[i].size);
+    }
+    starts[WAIT_ROWS] = (uint16_t)code.size;
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_timing_cartridge(&code);
+}
+
+/* Advance one tick and report whether an opcode fetch was released. */
+static bool next_release(gx4000 *machine, gx4000_fetch *out)
+{
+    const uint64_t tick = gx4000_diagnostic_ticks(machine);
+    CHECK(gx4000_advance(machine, 1));
+    *out = gx4000_diagnostic_fetch(machine);
+    return tick != 0 && out->tick == tick;
+}
+
+static void wait_test(void)
+{
+    uint16_t starts[WAIT_ROWS + 1];
+    const fixture image = make_wait_cartridge(starts);
+    gx4000 *machine = boot(&image);
+    size_t row = 0;
+    uint64_t row_release = 0;
+    unsigned releases = 0;
+    while (row <= WAIT_ROWS && gx4000_diagnostic_ticks(machine) < 40000) {
+        gx4000_fetch fetch;
+        if (!next_release(machine, &fetch))
+            continue;
+        if (fetch.address != starts[row]) {
+            ++releases;
+            continue;
+        }
+        if (row > 0) {
+            const wait_row *done = &wait_rows[row - 1];
+            const uint64_t ticks = fetch.tick - row_release;
+            if (ticks != 4u * done->us || releases != done->fetches) {
+                fprintf(stderr, "wait row %s: got %llu ticks, expected %u\n",
+                        done->name, (unsigned long long)ticks, 4u * done->us);
+                exit(EXIT_FAILURE);
+            }
+        }
+        row_release = fetch.tick;
+        releases = 1;
+        ++row;
+    }
+    if (row <= WAIT_ROWS) {
+        fprintf(stderr, "wait row %s: never completed\n",
+                wait_rows[row == 0 ? 0 : row - 1].name);
+        exit(EXIT_FAILURE);
+    }
+    printf("wait states verified for %u instructions\n", (unsigned)WAIT_ROWS);
+    gx4000_destroy(machine);
+}
+
 static void expect_pixel(const gx4000_frame *frame, unsigned x, unsigned y,
                          uint8_t r, uint8_t g, uint8_t b)
 {
@@ -1180,7 +1277,39 @@ static void expect_switches(gx4000 *machine, uint8_t p1, uint8_t p2, bool pause,
     CHECK(gx4000_diagnostic_ram(machine, PAUSE_READBACK) == row3);
 }
 
-static void expect_irq(gx4000 *machine, const gx4000_frame *frame, unsigned target)
+/* Replay the fixture to the acknowledge tick. Return the tick at which the
+ * interrupted instruction would have been followed by the next opcode fetch,
+ * from the last released fetch and the published CPC durations. */
+static uint64_t poll_instruction_end(gx4000 *replay, gx4000_raster_irq irq)
+{
+    while (gx4000_diagnostic_ticks(replay) < irq.acknowledged)
+        CHECK(gx4000_advance(replay, 1));
+    const gx4000_fetch last = gx4000_diagnostic_fetch(replay);
+    uint64_t start = last.tick;
+    unsigned remaining = 0; /* Microseconds still to run from that fetch. */
+    switch (last.opcode) {
+    case 0x01: remaining = 3; break; /* LD BC,nn */
+    case 0x3e: remaining = 2; break; /* LD A,n */
+    case 0x32: remaining = 4; break; /* LD (nn),A */
+    case 0xe6: remaining = 2; break; /* AND n */
+    case 0x20: remaining = 3; break; /* JR NZ, taken */
+    case 0xc3: remaining = 3; break; /* JP nn */
+    case 0x79:                       /* second fetch of OUT (C),A */
+    case 0x78:                       /* second fetch of IN A,(C) */
+        remaining = 3;
+        start -= 4;
+        break;
+    default:
+        CHECK(!"unexpected opcode in the poll loop");
+    }
+    const uint64_t end = last.tick + 4u * remaining;
+    /* The interrupt is taken at the first instruction boundary after it. */
+    CHECK(start <= irq.asserted && irq.asserted < end);
+    return end;
+}
+
+static void expect_irq(gx4000 *machine, const fixture *image,
+                       const gx4000_frame *frame, unsigned target)
 {
     const gx4000_raster_irq irq = gx4000_diagnostic_irq(machine);
     const uint64_t expected_offset = 256u * target + 184u;
@@ -1191,15 +1320,39 @@ static void expect_irq(gx4000 *machine, const gx4000_frame *frame, unsigned targ
                 (unsigned long long)(irq.asserted - irq.frame_start));
         exit(EXIT_FAILURE);
     }
-    CHECK(irq.acknowledged > irq.asserted);
-    CHECK(irq.acknowledged < irq.frame_start + 256u * (target + 1));
+
+    gx4000 *replay = boot(image);
+    const uint64_t end = poll_instruction_end(replay, irq);
+    CHECK(irq.acknowledged == end);
+    /* No poll loop instruction shortens the acknowledge, so it takes 5 us and
+     * the handler's first opcode releases 20 ticks on. */
+    gx4000_fetch fetch = gx4000_diagnostic_fetch(replay);
+    while (fetch.address != 0x38 && gx4000_diagnostic_ticks(replay) < end + 64) {
+        CHECK(gx4000_advance(replay, 1));
+        fetch = gx4000_diagnostic_fetch(replay);
+    }
+    CHECK(fetch.address == 0x38 && fetch.tick == end + 20);
+    gx4000_destroy(replay);
+
+    /* The handler stores the colour in two bytes. The second write is 60
+     * ticks after its first fetch: PUSH AF 16, LD A,n 8, LD (nn),A 16,
+     * LD A,n 8, then 12 into the second LD (nn),A. Characters drawn before it
+     * on the next line show the old colour with only the first byte changed. */
+    const uint64_t write = end + 20 + 60;
+    const uint64_t line = irq.frame_start + 256u * (target + 1);
+    CHECK(write > line && write < line + 40u * 4);
+    const unsigned c = (unsigned)((write - line) / 4);
     expect_pixel(frame, 0, target, 170, 153, 51);
     expect_pixel(frame, 639, target, 170, 153, 51);
-    expect_pixel(frame, 0, target + 1, 255, 0, 0);
+    expect_pixel(frame, 0, target + 1, 255, 153, 0);
+    expect_pixel(frame, 16 * c - 1, target + 1, 255, 153, 0);
+    expect_pixel(frame, 16 * c, target + 1, 255, 0, 0);
     expect_pixel(frame, 639, target + 1, 255, 0, 0);
-    printf("PRI %u: HSYNC at frame offset %llu, CPU ack after %llu ticks, color from line %u\n",
+    expect_pixel(frame, 0, target + 2, 255, 0, 0);
+    printf("PRI %u: HSYNC at frame offset %llu, CPU ack after %llu ticks, "
+           "color from line %u character %u\n",
            target, (unsigned long long)expected_offset,
-           (unsigned long long)(irq.acknowledged - irq.asserted), target + 1);
+           (unsigned long long)(irq.acknowledged - irq.asserted), target + 1, c);
 }
 
 static void asic_test(void)
@@ -1209,7 +1362,7 @@ static void asic_test(void)
     gx4000 *machine = boot(&first);
     gx4000_frame frame;
     first_frame(machine, &frame);
-    expect_irq(machine, &frame, 22);
+    expect_irq(machine, &first, &frame, 22);
     CHECK(gx4000_diagnostic_ram(machine, LOCKED_RAM) == 0x6a);
     CHECK(gx4000_diagnostic_ram(machine, FRESH_PALETTE) == 0);
     CHECK(gx4000_diagnostic_ram(machine, UNMAPPED_RAM) == 0x6a);
@@ -1239,7 +1392,7 @@ static void asic_test(void)
 
     CHECK(gx4000_load(machine, second.bytes, second.size) == GX4000_OK);
     first_frame(machine, &frame);
-    expect_irq(machine, &frame, 23);
+    expect_irq(machine, &second, &frame, 23);
     gx4000_destroy(machine);
 }
 
@@ -1350,6 +1503,8 @@ int main(int argc, char **argv)
     CHECK(argc == 2);
     if (strcmp(argv[1], "boot") == 0)
         boot_test();
+    else if (strcmp(argv[1], "wait") == 0)
+        wait_test();
     else if (strcmp(argv[1], "refusal") == 0)
         refusal_test();
     else if (strcmp(argv[1], "av") == 0)

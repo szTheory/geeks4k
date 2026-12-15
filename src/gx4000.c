@@ -14,6 +14,15 @@
 
 enum { FRAME_BYTES = GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT };
 
+/* WAIT is high on three of every four ticks and released when
+ * ticks & 3 == GX4000_WAIT_PHASE. The die-derived CPC 40010 sequencer releases
+ * READY on the first T-state that starts after the CRTC clock edge. The edge
+ * falls mid T-state, so rounding it to that boundary is a judgement. The
+ * sequencer free-runs, so interrupt acknowledge does not realign it (unlike
+ * the chips am40010.h model). Use for the GX4000 is an inference from the CPC;
+ * ACCC 1.11 section 4.4 reports the same 3 of 4 cadence for the ASICs. */
+enum { GX4000_WAIT_PHASE = 0 };
+
 /* CPC hardware-ink codes, in Gate Array order, as ASIC 0xGRB. */
 static const uint16_t legacy_ink[32] = {
     0x888, 0x888, 0xf08, 0xff8, 0x008, 0x0f8, 0x808, 0x8f8,
@@ -78,6 +87,9 @@ typedef struct {
     gx4000_ppi ppi;
     uint8_t pad[2];
     bool pause;
+    bool fetch_pending; /* An M1 fetch is waiting for its release tick. */
+    gx4000_fetch pending;
+    gx4000_fetch released;
     size_t fetched;
     gx4000_fetch trace[GX4000_TRACE_LENGTH];
     gx4000_raster_irq raster_irq;
@@ -424,17 +436,30 @@ static void clock_crtc(gx4000_hardware *hw)
 static void clock_cpu(gx4000 *machine)
 {
     gx4000_hardware *hw = &machine->hw;
-    uint64_t pins = hw->pins & ~Z80_INT;
+    /* Both bits persist in hw->pins, so clear them before driving them. */
+    uint64_t pins = hw->pins & ~(Z80_INT | Z80_WAIT);
+    const bool wait = (hw->ticks & 3) != GX4000_WAIT_PHASE;
+    if (wait)
+        pins |= Z80_WAIT;
     if (hw->asic.raster_pending)
         pins |= Z80_INT;
+    if (hw->fetch_pending && (pins & Z80_WAIT) == 0) {
+        hw->fetch_pending = false;
+        hw->released = hw->pending;
+        hw->released.tick = hw->ticks;
+        if (hw->fetched < GX4000_TRACE_LENGTH)
+            hw->trace[hw->fetched++] = hw->released;
+    }
     pins = z80_tick(&hw->cpu, pins);
     const uint16_t address = Z80_GET_ADDR(pins);
 
     if ((pins & (Z80_MREQ | Z80_RD)) == (Z80_MREQ | Z80_RD)) {
         const uint8_t data = memory_read(machine, address);
         Z80_SET_DATA(pins, data);
-        if ((pins & Z80_M1) != 0 && hw->fetched < GX4000_TRACE_LENGTH)
-            hw->trace[hw->fetched++] = (gx4000_fetch){hw->ticks, address, data};
+        if ((pins & Z80_M1) != 0) {
+            hw->pending = (gx4000_fetch){0, address, data};
+            hw->fetch_pending = true;
+        }
     } else if ((pins & (Z80_MREQ | Z80_WR)) == (Z80_MREQ | Z80_WR)) {
         const uint8_t data = Z80_GET_DATA(pins);
         if (gx4000_asic_mapped(&hw->asic, address))
@@ -610,6 +635,11 @@ size_t gx4000_diagnostic_fetches(const gx4000 *machine, gx4000_fetch *out)
     const gx4000_hardware *hw = &machine->hw;
     memcpy(out, hw->trace, hw->fetched * sizeof(*out));
     return hw->fetched;
+}
+
+gx4000_fetch gx4000_diagnostic_fetch(const gx4000 *machine)
+{
+    return machine->hw.released;
 }
 
 gx4000_raster_irq gx4000_diagnostic_irq(const gx4000 *machine)
