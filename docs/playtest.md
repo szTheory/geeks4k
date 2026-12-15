@@ -1,9 +1,11 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.8.0, an experimental libretro core. The core
-reports that version to the frontend, so its core information should show it.
-It needs Linux x86_64 with GLIBC 2.14 or newer. These files have had
-no Steam Deck run, so the Steam Deck steps below have not been tried with them.
+This bundle is geeks4k version 0.8.0, an experimental libretro core. With the
+core and a cartridge loaded, RetroArch's menu title should read
+`geeks4k (0.8.0)`. Core Information stays empty because the bundle has no core
+info file. It needs Linux x86_64 with GLIBC 2.14 or newer. These files have had
+no Steam Deck run and no RetroArch run on any machine, so the steps below have
+not been tried with them.
 
 ## Install on Steam Deck
 
@@ -27,10 +29,11 @@ for help locating the cores directory.
 
 - `libretro-av.cpr` draws a red pixel at the upper left and produces a
   steady tone. Reset or quit and reload to try the cold start again.
-- `libretro-asic.cpr` draws a green sprite near the upper left. Hold Left
-  to move it. B and A light separate green markers for each connected pad.
-  Start on port one lights the console Pause marker. These marks are small,
-  so viewing the video at full screen helps.
+- `libretro-asic.cpr` fills the screen bright red with a tiny green sprite
+  near the upper left and a few blue pixels. While Left is held the green
+  sprite jumps a short way to the right, which is what this test expects. B and
+  A light separate green pixels for each connected pad. Start on port one
+  lights the console Pause marker. View at full screen to see these.
 - `libretro-ay.cpr` shows a black screen. At start it plays a brief burst of
   noise and volume changes lasting about a tenth of a second, then a very
   quiet steady tone that is barely audible.
@@ -78,6 +81,9 @@ is unavailable in the headless runner.
 
 ## Compare a Burnin’ Rubber race
 
+geeks4k has not been run with a commercial cartridge, so it may not load or
+play this game. The steps below describe how to compare it if it does.
+
 For this optional owner check, use the same private Burnin’ Rubber (EU) CPR
 in both hosts. Record its SHA-256 locally and keep the cartridge, captures,
 and raw notes under `.local/` or outside the checkout. The MAME software list
@@ -86,7 +92,7 @@ cartridge path below to control which image both hosts load.
 
 Use the [direct RetroArch CLI route](https://docs.libretro.com/guides/cli-intro/)
 or load the core and content explicitly from the menu. Confirm that the active
-core is Geeks4K in Core Information or the verbose log, and record the core
+core is geeks4k in the menu title or the verbose log, and record the core
 version, installed core SHA-256, and RetroArch version. Disable fast-forward,
 rewind, and run-ahead, and record the video driver, refresh rate, VSync, and
 audio sync settings. Use the same machine and display for both emulators where
@@ -152,8 +158,8 @@ exact build.
 
 ## Limits
 
-The experimental build covers the stock digital console, a nominal PAL
-raster, AY tones with noise and volume envelopes and gate array CPU wait
+The experimental build covers part of the stock console: a nominal PAL
+raster, a cropped 640×200 picture without overscan, AY tones with noise and volume envelopes and gate array CPU wait
 states. Sound DMA covers only the load, no-op and stop commands on channel 0.
 The wait timings are Amstrad CPC values and applying them to the GX4000 is an
 inference. Where memory and I/O accesses land within a stretched cycle is
