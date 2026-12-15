@@ -1,4 +1,6 @@
 #!/bin/sh
+# The cartridge list is sourced from cartridges.list; shellcheck does not follow it.
+# shellcheck disable=SC2154
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -15,15 +17,22 @@ for program in readelf sha256sum cmp; do
 done
 
 build=$(CDPATH='' cd -- "$1" && pwd)
+source_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck source=tools/cartridges.list
+. "$source_root/tools/cartridges.list"
 core="$build/geeks4k_libretro.so"
 diagnostic="$build/libretro_diagnostic"
-if [ ! -f "$core" ] || [ ! -x "$diagnostic" ] ||
-   [ ! -f "$build/libretro-av.cpr" ] || [ ! -f "$build/libretro-asic.cpr" ] ||
-   [ ! -f "$build/libretro-ay.cpr" ] || [ ! -f "$build/libretro-dma.cpr" ] ||
-   [ ! -f "$build/libretro-split.cpr" ]; then
-    printf 'Build the libretro module and CTest targets first\n' >&2
+advice='Build the libretro module and CTest targets first'
+if [ ! -f "$core" ] || [ ! -x "$diagnostic" ]; then
+    printf '%s\n' "$advice" >&2
     exit 1
 fi
+for name in $cartridges; do
+    if [ ! -f "$build/$name" ]; then
+        printf '%s is missing. %s\n' "$name" "$advice" >&2
+        exit 1
+    fi
+done
 
 header=$(readelf -h "$core")
 case "$header" in
@@ -37,7 +46,6 @@ deps=$(readelf -d "$core")
 printf '%s\n' "$deps" | awk '/NEEDED/ { print }' >&2
 digest_line=$(sha256sum "$core")
 digest=${digest_line%% *}
-source_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 stage="$source_root/.local/libretro/$digest"
 mkdir -p "$stage"
 
@@ -47,10 +55,7 @@ trap 'exit 1' HUP INT TERM
 
 cp "$core" "$temporary"
 cmp "$core" "$temporary"
-"$diagnostic" "$temporary" "$build/libretro-av.cpr" "$build/libretro-asic.cpr" >&2
-"$diagnostic" --ay "$temporary" "$build/libretro-ay.cpr" >&2
-"$diagnostic" --dma "$temporary" "$build/libretro-dma.cpr" >&2
-"$diagnostic" --split "$temporary" "$build/libretro-split.cpr" >&2
+"$source_root/tools/run-libretro-checks.sh" "$diagnostic" "$temporary" "$build"
 artifact="$stage/geeks4k_libretro.so"
 if [ -e "$artifact" ]; then
     cmp "$core" "$artifact"

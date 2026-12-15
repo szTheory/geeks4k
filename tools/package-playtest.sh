@@ -1,4 +1,6 @@
 #!/bin/sh
+# The cartridge list is sourced from cartridges.list; shellcheck does not follow it.
+# shellcheck disable=SC2154
 set -eu
 
 if [ "$#" -ne 2 ]; then
@@ -17,6 +19,8 @@ if [ "${#revision}" -ne 40 ]; then
 fi
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+# shellcheck source=tools/cartridges.list
+. "$root/tools/cartridges.list"
 # Assigned first so that a failed git call cannot pass the comparison.
 head=$(git -C "$root" rev-parse HEAD) || exit 1
 changes=$(git -C "$root" status --porcelain --untracked-files=normal) || exit 1
@@ -34,8 +38,10 @@ work=$(mktemp -d "$stage/.playtest.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
-cp "$core" "$build/libretro-av.cpr" "$build/libretro-asic.cpr" "$build/libretro-ay.cpr" \
-    "$build/libretro-dma.cpr" "$build/libretro-split.cpr" "$work/"
+cp "$core" "$work/"
+for name in $cartridges; do
+    cp "$build/$name" "$work/"
+done
 cp "$root/docs/playtest.md" "$work/README.md"
 cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD-PARTY-NOTICES.txt" "$work/"
 {
@@ -46,26 +52,36 @@ cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD-PARTY-NOTICES.txt" "$work/"
 
 (
     cd "$work"
-    sha256sum geeks4k_libretro.so libretro-av.cpr libretro-asic.cpr libretro-ay.cpr \
-        libretro-dma.cpr libretro-split.cpr > SHA256SUMS
+    # The list holds project-owned names without spaces or glob characters.
+    # shellcheck disable=SC2086
+    sha256sum geeks4k_libretro.so $cartridges > SHA256SUMS
+    # shellcheck disable=SC2086
     tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 \
         -cf playtest.tar BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt \
-        geeks4k_libretro.so libretro-av.cpr libretro-asic.cpr libretro-ay.cpr libretro-dma.cpr \
-        libretro-split.cpr
+        geeks4k_libretro.so $cartridges
 )
+expected=$(
+    {
+        printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt \
+            geeks4k_libretro.so
+        for name in $cartridges; do
+            printf '%s\n' "$name"
+        done
+    } | sort
+)
+members=$(tar -tf "$work/playtest.tar" | sort)
+if [ "$members" != "$expected" ]; then
+    printf 'Archive members differ from the expected set\nexpected:\n%s\nfound:\n%s\n' \
+        "$expected" "$members" >&2
+    exit 1
+fi
 mkdir "$work/extracted"
 tar -xf "$work/playtest.tar" -C "$work/extracted"
 (
     cd "$work/extracted"
     sha256sum -c SHA256SUMS
-    "$build/libretro_diagnostic" "$work/extracted/geeks4k_libretro.so" \
-        "$work/extracted/libretro-av.cpr" "$work/extracted/libretro-asic.cpr"
-    "$build/libretro_diagnostic" --ay "$work/extracted/geeks4k_libretro.so" \
-        "$work/extracted/libretro-ay.cpr"
-    "$build/libretro_diagnostic" --dma "$work/extracted/geeks4k_libretro.so" \
-        "$work/extracted/libretro-dma.cpr"
-    "$build/libretro_diagnostic" --split "$work/extracted/geeks4k_libretro.so" \
-        "$work/extracted/libretro-split.cpr"
+    "$root/tools/run-libretro-checks.sh" "$build/libretro_diagnostic" \
+        "$work/extracted/geeks4k_libretro.so" "$work/extracted"
 ) >&2
 digest_line=$(sha256sum "$work/playtest.tar")
 digest=${digest_line%% *}
