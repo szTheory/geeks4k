@@ -1,5 +1,6 @@
 #include "geeks4k/gx4000.h"
 #include "diagnostic.h"
+#include "asic.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +32,8 @@ enum {
     DMA_MUTE_COMMAND = 32,
     DMA_CAPTURE_TICKS = 4 * PAL_FRAME_TICKS,
     DMA_LIST_STATUS = 0x9120,
-    DMA_LIST_STATUSES = 4,
-    DMA_LIST_SEGMENTS = 2,
+    DMA_LIST_STATUSES = 5,
+    DMA_LIST_SEGMENTS = 3,
     DMA_LIST_CAPTURE_TICKS = 20 * PAL_FRAME_TICKS,
     READBACK = 0x9000,
     PAD_READBACK = 0x9002,
@@ -464,10 +465,14 @@ static fixture make_dma_list_cartridge(void)
 {
     static const uint16_t list[] = {
         /* Segment 1, prescaler 0. */
-        0x080f, 0x1000, 0x080c, 0x1001, 0x080f, 0x1005, 0x0809, 0x080f,
+        0x080f, 0x1000, 0x080c, 0x1001, 0x080f, 0x1005, 0x0809,
+        0x2000, 0x4001, 0x080f, /* REPEAT 0; LOOP falls through. */
+        0x2002, 0x080c, 0x0809, 0x4001, 0x080f,
         0x1fff, 0x0809, 0x4020,
         /* Segment 2, prescaler 255: the list continues after STOP. */
-        0x1001, 0x080c, 0x1002, 0x0800, 0x4020
+        0x1001, 0x080c, 0x1002, 0x0800, 0x4020,
+        /* Segment 3, prescaler 3: a pause inside a repeated section. */
+        0x2001, 0x1003, 0x080f, 0x0809, 0x4001, 0x0800, 0x4020
     };
     fixture code = {0};
     const uint8_t di = 0xf3, halt = 0x76;
@@ -506,6 +511,12 @@ static fixture make_dma_list_cartridge(void)
     store_byte(&code, 0x6c0f, 1);
     dma_wait_stopped(&code);
     copy_byte(&code, 0x6c0f, DMA_LIST_STATUS + 3);
+
+    store_byte(&code, 0x6c02, 3);
+    store_byte(&code, DMA_MARKER, 3);
+    store_byte(&code, 0x6c0f, 1);
+    dma_wait_stopped(&code);
+    copy_byte(&code, 0x6c0f, DMA_LIST_STATUS + 4);
     append(&code, &halt, 1);
     return wrap_cartridge(&code, 0);
 }
@@ -1156,9 +1167,14 @@ typedef struct {
  * row at prescaler 255 (segment 2) follows the specification formula and is
  * unmeasured on hardware. */
 static const dma_list_change dma_list_first[] = {
-    {0, 15}, {2, 12}, {4, 15}, {10, 9}, {11, 15}, {4107, 9}
+    {0, 15}, {2, 12}, {4, 15}, {10, 9}, {13, 15},
+    {15, 12}, {16, 9}, {18, 12}, {19, 9}, {21, 12}, {22, 9},
+    {24, 15}, {4120, 9}
 };
 static const dma_list_change dma_list_second[] = {{256, 12}, {769, 0}};
+static const dma_list_change dma_list_third[] = {
+    {13, 15}, {14, 9}, {28, 15}, {29, 9}, {31, 0}
+};
 
 static unsigned dma_list_volume(const uint64_t anchor[DMA_LIST_SEGMENTS], uint64_t tick)
 {
@@ -1167,7 +1183,8 @@ static unsigned dma_list_volume(const uint64_t anchor[DMA_LIST_SEGMENTS], uint64
         size_t count;
     } segment[DMA_LIST_SEGMENTS] = {
         {dma_list_first, sizeof(dma_list_first) / sizeof(*dma_list_first)},
-        {dma_list_second, sizeof(dma_list_second) / sizeof(*dma_list_second)}
+        {dma_list_second, sizeof(dma_list_second) / sizeof(*dma_list_second)},
+        {dma_list_third, sizeof(dma_list_third) / sizeof(*dma_list_third)}
     };
     unsigned volume = 0;
     for (unsigned s = 0; s < DMA_LIST_SEGMENTS; ++s)
@@ -1201,7 +1218,7 @@ static void dma_list_native_test(const char *path)
     size_t count = 0;
     unsigned marker = 0;
     uint64_t anchor[DMA_LIST_SEGMENTS] = {0};
-    uint64_t long_pause_seen = 0, second_marker = 0;
+    uint64_t long_pause_seen = 0, second_marker = 0, third_marker = 0;
 
     for (uint64_t tick = 1; tick <= DMA_LIST_CAPTURE_TICKS; ++tick) {
         size_t n;
@@ -1214,6 +1231,8 @@ static void dma_list_native_test(const char *path)
             anchor[marker - 1] = dma_first_slot(machine, tick);
             if (marker == 2)
                 second_marker = tick;
+            else if (marker == 3)
+                third_marker = tick;
         }
         if (long_pause_seen == 0 && anchor[0] != 0 &&
             gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 1) != 0xff)
@@ -1235,11 +1254,15 @@ static void dma_list_native_test(const char *path)
     CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 1) == 1);
     CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 2) == 0);
     CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 3) == 0);
-    /* Status 1 was read inside the long pause, and STOP ran on line 4108. */
-    CHECK(long_pause_seen > anchor[0] + 12 * DMA_LINE_TICKS &&
-          long_pause_seen < anchor[0] + 4107 * DMA_LINE_TICKS);
-    CHECK(second_marker > anchor[0] + 4108 * DMA_LINE_TICKS &&
-          second_marker < anchor[0] + 4110 * DMA_LINE_TICKS);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 4) == 0);
+    /* Status 1 was read inside the long pause. The STOP commands ran on
+     * lines 4121 and 770, which the next segment markers follow. */
+    CHECK(long_pause_seen > anchor[0] + 25 * DMA_LINE_TICKS &&
+          long_pause_seen < anchor[0] + 4120 * DMA_LINE_TICKS);
+    CHECK(second_marker > anchor[0] + 4121 * DMA_LINE_TICKS &&
+          second_marker < anchor[0] + 4123 * DMA_LINE_TICKS);
+    CHECK(third_marker > anchor[1] + 770 * DMA_LINE_TICKS &&
+          third_marker < anchor[1] + 772 * DMA_LINE_TICKS);
     CHECK(count == PCM_CAPACITY);
 
     bool positive = false, negative = false;
@@ -1259,9 +1282,207 @@ static void dma_list_native_test(const char *path)
     CHECK(gx4000_diagnostic_ay_volume_a(machine) == 15);
     dma_list_replay(machine, DMA_LIST_CAPTURE_TICKS, pcm, count);
     dma_list_replay(machine, inside + 1, pcm, count);
+
+    /* Reset inside the active loop. */
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, (uint32_t)(anchor[0] + 19 * DMA_LINE_TICKS)));
+    CHECK(gx4000_diagnostic_ay_volume_a(machine) == 9);
+    dma_list_replay(machine, DMA_LIST_CAPTURE_TICKS, pcm, count);
     gx4000_destroy(machine);
-    printf("ASIC DMA list verified pause timing from ticks %llu and %llu with replay\n",
-           (unsigned long long)anchor[0], (unsigned long long)anchor[1]);
+    printf("ASIC DMA list verified pause and repeat timing from ticks %llu, %llu and %llu\n",
+           (unsigned long long)anchor[0], (unsigned long long)anchor[1],
+           (unsigned long long)anchor[2]);
+}
+
+/* The device test uses only the public asic.h functions. One line is one
+ * HSYNC followed by two character clocks, and line 0 runs the first command. */
+enum { DMA_A = 0x0801, DMA_B = 0x0802, DMA_C = 0x0803, DMA_NO_LOAD = -1 };
+
+static gx4000_asic dma_device;
+static uint8_t dma_ram[65536];
+
+typedef struct {
+    uint32_t line;
+    int load;
+} dma_event;
+
+#define COUNT(array) (sizeof(array) / sizeof(*(array)))
+
+static void dma_state_enable(bool enable)
+{
+    gx4000_asic_write(&dma_device, 0x6c0f, enable);
+}
+
+static void dma_state_start(const uint16_t *list, size_t count, uint8_t prescaler)
+{
+    memset(&dma_device, 0, sizeof(dma_device));
+    memset(dma_ram, 0, sizeof(dma_ram));
+    for (size_t i = 0; i < count; ++i) {
+        dma_ram[0x4000 + 2 * i] = (uint8_t)list[i];
+        dma_ram[0x4001 + 2 * i] = (uint8_t)(list[i] >> 8);
+    }
+    gx4000_asic_write(&dma_device, 0x6c00, 0);
+    gx4000_asic_write(&dma_device, 0x6c01, 0x40);
+    gx4000_asic_write(&dma_device, 0x6c02, prescaler);
+    dma_state_enable(true);
+}
+
+static bool dma_state_active(void)
+{
+    return (gx4000_asic_read(&dma_device, 0x6c0f) & 1) != 0;
+}
+
+static int dma_state_line(void)
+{
+    int result = DMA_NO_LOAD;
+    gx4000_asic_dma_hsync(&dma_device);
+    for (unsigned character = 0; character < 2; ++character) {
+        uint16_t load;
+        if (gx4000_asic_dma_clock(&dma_device, dma_ram, &load)) {
+            CHECK(result == DMA_NO_LOAD);
+            result = load;
+        }
+    }
+    return result;
+}
+
+static void dma_state_check(const char *name, uint32_t line, int expected, bool active)
+{
+    const int load = dma_state_line();
+    if (load != expected || dma_state_active() != active) {
+        fprintf(stderr, "DMA state %s, line %lu: got load %d active %d, expected %d and %d\n",
+                name, (unsigned long)line, load, dma_state_active(), expected, active);
+        exit(EXIT_FAILURE);
+    }
+}
+
+/* Run lines with exactly the listed loads. The channel stays active on every
+ * line, except that STOP on the last line clears it when stops is set. */
+static void dma_state_expect(const char *name, uint32_t lines, const dma_event *event,
+                             size_t count, bool stops)
+{
+    size_t next = 0;
+    for (uint32_t line = 0; line < lines; ++line) {
+        int expected = DMA_NO_LOAD;
+        if (next < count && event[next].line == line)
+            expected = event[next++].load;
+        dma_state_check(name, line, expected, !stops || line + 1 < lines);
+    }
+    CHECK(next == count);
+}
+
+static void dma_state_idle(const char *name, uint32_t lines)
+{
+    for (uint32_t line = 0; line < lines; ++line)
+        dma_state_check(name, line, DMA_NO_LOAD, false);
+}
+
+static void dma_state_pause(const char *name, uint16_t pause, uint8_t prescaler,
+                            uint32_t next_line)
+{
+    const uint16_t list[] = {pause, DMA_A, 0x4020};
+    const dma_event event = {next_line, DMA_A};
+    dma_state_start(list, COUNT(list), prescaler);
+    dma_state_expect(name, next_line + 1, &event, 1, false);
+    dma_state_check(name, next_line + 1, DMA_NO_LOAD, false);
+}
+
+/* PAUSE 6, then write 6C02h after the given line. */
+static void dma_state_rewrite(const char *name, uint8_t prescaler, uint32_t after,
+                              uint8_t value, uint32_t next_line)
+{
+    const uint16_t list[] = {0x1006, DMA_A, 0x4020};
+    const dma_event event = {next_line - after - 1, DMA_A};
+    dma_state_start(list, COUNT(list), prescaler);
+    dma_state_expect(name, after + 1, NULL, 0, false);
+    gx4000_asic_write(&dma_device, 0x6c02, value);
+    dma_state_expect(name, next_line - after, &event, 1, false);
+}
+
+static void dma_state_test(void)
+{
+    dma_state_pause("PAUSE 4095 prescaler 255", 0x1fff, 255, 1048320);
+    dma_state_pause("PAUSE 1 prescaler 255", 0x1001, 255, 256); /* Unmeasured. */
+    dma_state_pause("PAUSE 0 prescaler 255", 0x1000, 255, 1);
+    dma_state_pause("PAUSE 1 prescaler 0", 0x1001, 0, 1);
+
+    const uint16_t most[] = {0x2fff, DMA_A, 0x4001, DMA_B, 0x4020};
+    dma_state_start(most, COUNT(most), 0);
+    for (uint32_t line = 0; line <= 8194; ++line) {
+        const int expected = line % 2 != 0 && line <= 8191 ? DMA_A
+                           : line == 8193 ? DMA_B : DMA_NO_LOAD;
+        dma_state_check("REPEAT 4095", line, expected, line < 8194);
+    }
+
+    const uint16_t once[] = {0x2001, DMA_A, 0x4001, DMA_B, 0x4020};
+    const dma_event once_loads[] = {{1, DMA_A}, {3, DMA_A}, {5, DMA_B}};
+    dma_state_start(once, COUNT(once), 0);
+    dma_state_expect("REPEAT 1", 7, once_loads, COUNT(once_loads), true);
+
+    const uint16_t zero[] = {0x2001, DMA_A, 0x2000, 0x4001, DMA_B, 0x4020};
+    const dma_event zero_loads[] = {{1, DMA_A}, {4, DMA_A}, {7, DMA_B}};
+    dma_state_start(zero, COUNT(zero), 0);
+    dma_state_expect("REPEAT 0 inside a loop", 9, zero_loads, COUNT(zero_loads), true);
+
+    const uint16_t second[] = {0x2005, DMA_A, 0x2001, DMA_B, 0x4001, DMA_C, 0x4020};
+    const dma_event second_loads[] = {{1, DMA_A}, {3, DMA_B}, {5, DMA_B}, {7, DMA_C}};
+    dma_state_start(second, COUNT(second), 0);
+    dma_state_expect("second REPEAT", 9, second_loads, COUNT(second_loads), true);
+
+    const uint16_t both[] = {0x2001, DMA_A, 0x4021, DMA_B, 0x4020};
+    const dma_event first_run = {1, DMA_A}, second_run = {0, DMA_A}, third_run = {0, DMA_B};
+    dma_state_start(both, COUNT(both), 0);
+    dma_state_expect("LOOP with STOP", 3, &first_run, 1, true);
+    dma_state_idle("LOOP with STOP", 4);
+    dma_state_enable(true);
+    dma_state_expect("LOOP with STOP again", 2, &second_run, 1, true);
+    dma_state_enable(true);
+    dma_state_expect("after LOOP with STOP", 2, &third_run, 1, true);
+
+    const uint16_t int_loop[] = {0x2001, DMA_A, 0x4011, DMA_B, 0x4020};
+    dma_state_start(int_loop, COUNT(int_loop), 0);
+    dma_state_expect("4011h", 7, once_loads, COUNT(once_loads), true);
+
+    const uint16_t int_stop[] = {DMA_A, 0x4030, DMA_B};
+    dma_state_start(int_stop, COUNT(int_stop), 0);
+    dma_state_expect("4030h", 2, &second_run, 1, true);
+    dma_state_idle("4030h", 4);
+
+    const uint16_t unlisted[] = {0x3001, 0x4002, 0x5001, 0x8f00, DMA_A, 0x4020};
+    const dma_event unlisted_load = {4, DMA_A};
+    dma_state_start(unlisted, COUNT(unlisted), 0);
+    dma_state_expect("unlisted words", 6, &unlisted_load, 1, true);
+
+    dma_state_rewrite("equal prescaler write", 5, 2, 5, 33);
+    dma_state_rewrite("larger prescaler write", 2, 4, 6, 33);
+    dma_state_rewrite("smaller prescaler write", 7, 3, 1, 14);
+
+    const uint16_t paused[] = {0x1002, DMA_A, 0x4020};
+    const dma_event sixth = {5, DMA_A}, seventh = {6, DMA_A};
+    dma_state_start(paused, COUNT(paused), 3);
+    dma_state_expect("disabled pause", 3, NULL, 0, false);
+    dma_state_enable(false);
+    dma_state_idle("disabled pause", 10);
+    dma_state_enable(true);
+    dma_state_expect("resumed pause", 6, &sixth, 1, false);
+
+    dma_state_start(paused, COUNT(paused), 3);
+    dma_state_expect("disabled write", 2, NULL, 0, false);
+    dma_state_enable(false);
+    gx4000_asic_write(&dma_device, 0x6c02, 3);
+    dma_state_idle("disabled write", 1);
+    dma_state_enable(true);
+    dma_state_expect("after disabled write", 7, &seventh, 1, false);
+
+    const dma_event before = {1, DMA_A}, after[] = {{1, DMA_A}, {3, DMA_B}};
+    dma_state_start(once, COUNT(once), 0);
+    dma_state_expect("disabled loop", 2, &before, 1, false);
+    dma_state_enable(false);
+    dma_state_idle("disabled loop", 4);
+    dma_state_enable(true);
+    dma_state_expect("resumed loop", 5, after, COUNT(after), true);
+
+    puts("ASIC DMA channel state verified pause, repeat and control-bit boundaries");
 }
 
 static void ay_marker_ticks(const fixture *image, uint64_t ticks[AY_MARKER_COUNT])
@@ -1801,6 +2022,8 @@ int main(int argc, char **argv)
         asic_test();
     else if (strcmp(argv[1], "legacy-irq") == 0)
         legacy_irq_test();
+    else if (strcmp(argv[1], "dma-state") == 0)
+        dma_state_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;
