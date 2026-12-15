@@ -80,11 +80,14 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
         asic->dma[0].address = (asic->dma[0].address & 0xff) | ((uint16_t)value << 8);
     } else if (address == 0x6c02) {
         asic->dma[0].prescaler = value;
-        asic->dma[0].prescaler_written = true;
+        /* A write while disabled has no unit to end. */
+        asic->dma[0].prescaler_written = asic->dma_enabled;
     } else if (address == 0x6c0f) {
         asic->dma_enabled = (value & 1) != 0;
-        if (!asic->dma_enabled)
+        if (!asic->dma_enabled) {
             asic->dma_delay = 0;
+            asic->dma[0].prescaler_written = false;
+        }
     }
 }
 
@@ -130,6 +133,7 @@ bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load
     case 1: /* PAUSE; a count of zero is a no-op. */
         channel->pause = command & 0x0fff;
         channel->prescaler_count = 0;
+        channel->prescaler_written = false; /* Earlier writes precede it. */
         break;
     case 2: /* REPEAT; a count of zero keeps the current loop. */
         if ((command & 0x0fff) != 0) {

@@ -1474,6 +1474,25 @@ static void dma_state_test(void)
     dma_state_enable(true);
     dma_state_expect("after disabled write", 7, &seventh, 1, false);
 
+    /* The same with no HSYNC between the disable and the enable. */
+    dma_state_start(paused, COUNT(paused), 3);
+    dma_state_expect("same-line disabled write", 2, NULL, 0, false);
+    dma_state_enable(false);
+    gx4000_asic_write(&dma_device, 0x6c02, 3);
+    dma_state_enable(true);
+    dma_state_expect("after same-line disabled write", 7, &seventh, 1, false);
+
+    /* A write between HSYNC and the slot that runs PAUSE precedes the pause. */
+    dma_state_start(paused, COUNT(paused), 255);
+    gx4000_asic_dma_hsync(&dma_device);
+    gx4000_asic_write(&dma_device, 0x6c02, 255);
+    for (unsigned clock = 0; clock < 2; ++clock) {
+        uint16_t load;
+        CHECK(!gx4000_asic_dma_clock(&dma_device, dma_ram, &load));
+    }
+    const dma_event whole = {511, DMA_A};
+    dma_state_expect("write before PAUSE", 512, &whole, 1, false);
+
     const dma_event before = {1, DMA_A}, after[] = {{1, DMA_A}, {3, DMA_B}};
     dma_state_start(once, COUNT(once), 0);
     dma_state_expect("disabled loop", 2, &before, 1, false);
