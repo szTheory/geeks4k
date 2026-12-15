@@ -123,7 +123,7 @@ void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
         .library_name = "geeks4k",
-        .library_version = "0.1.0-dev",
+        .library_version = "0.8.0",
         .valid_extensions = "cpr",
         .need_fullpath = false,
         .block_extract = false

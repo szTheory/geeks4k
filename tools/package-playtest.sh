@@ -43,6 +43,14 @@ cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD-PARTY-NOTICES.txt" "$work/"
         -cf playtest.tar BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt \
         geeks4k_libretro.so libretro-av.cpr libretro-asic.cpr
 )
+mkdir "$work/extracted"
+tar -xf "$work/playtest.tar" -C "$work/extracted"
+(
+    cd "$work/extracted"
+    sha256sum -c SHA256SUMS
+    "$build/libretro_diagnostic" "$work/extracted/geeks4k_libretro.so" \
+        "$work/extracted/libretro-av.cpr" "$work/extracted/libretro-asic.cpr"
+) >&2
 digest_line=$(sha256sum "$work/playtest.tar")
 digest=${digest_line%% *}
 archive="geeks4k-playtest-$digest.tar"
