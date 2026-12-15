@@ -2852,8 +2852,7 @@ static fixture make_rom_select_cartridge(void)
     static const uint8_t banks[] = {1, 2, 3, 4, 5, 6, 7, 8, 31};
     for (size_t i = 0; i < sizeof(banks); ++i) {
         const uint8_t tag[2] = {(uint8_t)(0xa0 + banks[i]), (uint8_t)(0x50 + banks[i])};
-        char name[5];
-        snprintf(name, sizeof(name), "cb%02u", banks[i]);
+        const char name[5] = {'c', 'b', (char)('0' + banks[i] / 10), (char)('0' + banks[i] % 10), 0};
         chunk(&image, name, tag, sizeof(tag));
     }
     put_little32(image.bytes + 4, (uint32_t)(image.size - 8));
