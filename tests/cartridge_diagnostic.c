@@ -1627,6 +1627,473 @@ static void dma_state_rewrite(const char *name, uint8_t prescaler, uint32_t afte
     dma_state_expect(name, next_line - after, &event, 1, false);
 }
 
+/* Multi-channel device cases. One observed line is one HSYNC followed by 24
+ * character clocks; a hit is the character (1 is the first clock after the
+ * HSYNC) at which a LOAD returned, and the status is the 6C0Fh read after the
+ * line. Every expectation is a literal worked out from the slot rule: with n
+ * active channels the first one runs at character 1 + n, the next 8 after a
+ * LOAD and 1 after anything else. Channel c reads its list at 4000h + 100h * c
+ * and every other word is STOP. */
+typedef struct {
+    const uint16_t *word;
+    size_t count;
+} dma_list;
+
+typedef struct {
+    uint16_t line;
+    uint8_t character;
+    uint16_t load;
+} dma_hit;
+
+typedef struct {
+    uint16_t line; /* From this line on, until the next entry. */
+    uint8_t status;
+} dma_status;
+
+typedef struct {
+    bool used;
+    uint32_t line;
+    unsigned after; /* Clocks of that line before the write. */
+    uint16_t address;
+    uint8_t value;
+} dma_hook;
+
+static uint32_t dma_multi_line_number;
+static dma_hook dma_hooks[4];
+
+#define LIST(array) {(array), COUNT(array)}
+#define NONE {NULL, 0}
+
+static void dma_multi_start(const dma_list list[3], const uint8_t prescaler[3], uint8_t mask)
+{
+    memset(&dma_device, 0, sizeof(dma_device));
+    memset(dma_hooks, 0, sizeof(dma_hooks));
+    dma_multi_line_number = 0;
+    for (size_t i = 0; i < sizeof(dma_ram); i += 2) {
+        dma_ram[i] = 0x20;
+        dma_ram[i + 1] = 0x40;
+    }
+    for (unsigned c = 0; c < 3; ++c) {
+        const uint16_t base = (uint16_t)(0x4000 + 0x100 * c);
+        for (size_t i = 0; i < list[c].count; ++i) {
+            dma_ram[base + 2 * i] = (uint8_t)list[c].word[i];
+            dma_ram[base + 2 * i + 1] = (uint8_t)(list[c].word[i] >> 8);
+        }
+        gx4000_asic_write(&dma_device, (uint16_t)(0x6c00 + 4 * c), 0);
+        gx4000_asic_write(&dma_device, (uint16_t)(0x6c01 + 4 * c), (uint8_t)(base >> 8));
+        gx4000_asic_write(&dma_device, (uint16_t)(0x6c02 + 4 * c), prescaler[c]);
+    }
+    gx4000_asic_write(&dma_device, 0x6c0f, mask);
+}
+
+static void dma_multi_at(unsigned slot, uint32_t line, unsigned after, uint16_t address,
+                         uint8_t value)
+{
+    dma_hooks[slot] = (dma_hook){true, line, after, address, value};
+}
+
+static void dma_multi_hooks(uint32_t line, unsigned after)
+{
+    for (unsigned i = 0; i < COUNT(dma_hooks); ++i)
+        if (dma_hooks[i].used && dma_hooks[i].line == line && dma_hooks[i].after == after)
+            gx4000_asic_write(&dma_device, dma_hooks[i].address, dma_hooks[i].value);
+}
+
+static void dma_multi_run(const char *name, uint32_t until, const dma_hit *hit, size_t hits,
+                          const dma_status *status, size_t statuses)
+{
+    while (dma_multi_line_number < until) {
+        const uint32_t line = dma_multi_line_number++;
+        dma_hit got[4], want[4];
+        size_t got_count = 0, want_count = 0;
+        gx4000_asic_dma_hsync(&dma_device);
+        dma_multi_hooks(line, 0);
+        for (unsigned character = 1; character <= 24; ++character) {
+            uint16_t load;
+            if (gx4000_asic_dma_clock(&dma_device, dma_ram, &load)) {
+                CHECK(got_count < COUNT(got));
+                got[got_count++] = (dma_hit){(uint16_t)line, (uint8_t)character, load};
+            }
+            dma_multi_hooks(line, character);
+        }
+        for (size_t i = 0; i < hits; ++i)
+            if (hit[i].line == line) {
+                CHECK(want_count < COUNT(want));
+                want[want_count++] = hit[i];
+            }
+        uint8_t expected = 0xff;
+        for (size_t i = 0; i < statuses; ++i)
+            if (status[i].line <= line)
+                expected = status[i].status;
+        const uint8_t actual = gx4000_asic_read(&dma_device, 0x6c0f);
+        bool same = got_count == want_count && actual == expected;
+        for (size_t i = 0; same && i < got_count; ++i)
+            same = got[i].character == want[i].character && got[i].load == want[i].load;
+        if (!same) {
+            fprintf(stderr, "DMA channels state %s, line %lu: got status %u and %zu loads",
+                    name, (unsigned long)line, actual, got_count);
+            for (size_t i = 0; i < got_count; ++i)
+                fprintf(stderr, " (%u, %04X)", got[i].character, got[i].load);
+            fprintf(stderr, ", expected status %u and %zu loads", expected, want_count);
+            for (size_t i = 0; i < want_count; ++i)
+                fprintf(stderr, " (%u, %04X)", want[i].character, want[i].load);
+            fputc('\n', stderr);
+            exit(EXIT_FAILURE);
+        }
+    }
+}
+
+static void dma_multi_case(const char *name, const dma_list list[3], const uint8_t prescaler[3],
+                           uint8_t mask, uint32_t lines, const dma_hit *hit, size_t hits,
+                           const dma_status *status, size_t statuses)
+{
+    dma_multi_start(list, prescaler, mask);
+    dma_multi_run(name, lines, hit, hits, status, statuses);
+}
+
+#define RUN(name, lines, hit, st) \
+    dma_multi_run(name, lines, hit, COUNT(hit), st, COUNT(st))
+
+static void dma_multi_write(uint16_t address, uint8_t value)
+{
+    gx4000_asic_write(&dma_device, address, value);
+}
+
+/* The Phase 13 disabled-pause and disabled-write cases on channel 1 or 2. */
+static void dma_multi_disabled(const char *name, unsigned channel)
+{
+    static const uint8_t zero[3] = {0, 0, 0};
+    const uint16_t word = (uint16_t)(0x0810 + 0x100 * channel);
+    const uint16_t words[] = {0x1002, word, 0x4020};
+    const dma_list none[3] = {NONE, NONE, NONE};
+    dma_list list[3];
+    memcpy(list, none, sizeof(list));
+    list[channel] = (dma_list)LIST(words);
+    uint8_t prescaler[3];
+    memcpy(prescaler, zero, sizeof(prescaler));
+    prescaler[channel] = 3;
+    const uint8_t bit = (uint8_t)(1u << channel);
+    const uint16_t prescaler_address = (uint16_t)(0x6c02 + 4 * channel);
+    const dma_hit pause_hit[] = {{18, 2, word}};
+    const dma_status pause_status[] = {{0, bit}, {3, 0}, {13, bit}};
+    dma_multi_start(list, prescaler, bit);
+    dma_multi_run(name, 3, pause_hit, COUNT(pause_hit), pause_status, COUNT(pause_status));
+    dma_multi_write(0x6c0f, 0);
+    dma_multi_run(name, 13, pause_hit, COUNT(pause_hit), pause_status, COUNT(pause_status));
+    dma_multi_write(0x6c0f, bit);
+    dma_multi_run(name, 19, pause_hit, COUNT(pause_hit), pause_status, COUNT(pause_status));
+
+    const dma_hit write_hit[] = {{9, 2, word}};
+    const dma_status write_status[] = {{0, bit}, {2, 0}, {3, bit}};
+    dma_multi_start(list, prescaler, bit);
+    dma_multi_run(name, 2, write_hit, COUNT(write_hit), write_status, COUNT(write_status));
+    dma_multi_write(0x6c0f, 0);
+    dma_multi_write(prescaler_address, 3);
+    dma_multi_run(name, 3, write_hit, COUNT(write_hit), write_status, COUNT(write_status));
+    dma_multi_write(0x6c0f, bit);
+    dma_multi_run(name, 10, write_hit, COUNT(write_hit), write_status, COUNT(write_status));
+
+    const dma_hit same_hit[] = {{8, 2, word}};
+    const dma_status same_status[] = {{0, bit}};
+    dma_multi_start(list, prescaler, bit);
+    dma_multi_run(name, 2, same_hit, COUNT(same_hit), same_status, COUNT(same_status));
+    dma_multi_write(0x6c0f, 0);
+    dma_multi_write(prescaler_address, 3);
+    dma_multi_write(0x6c0f, bit);
+    dma_multi_run(name, 9, same_hit, COUNT(same_hit), same_status, COUNT(same_status));
+}
+
+static void dma_multi_test(void)
+{
+    static const uint8_t zero[3] = {0, 0, 0};
+    static const uint16_t stop[] = {0x4020};
+
+    /* Three channels, every word a LOAD, then STOP. */
+    {
+        static const uint16_t a[] = {0x0810, 0x0811, 0x4020}, b[] = {0x0910, 0x0911, 0x4020},
+                              c[] = {0x0a10, 0x0a11, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const dma_hit hit[] = {{0, 4, 0x0810}, {0, 12, 0x0910}, {0, 20, 0x0a10},
+                                      {1, 4, 0x0811}, {1, 12, 0x0911}, {1, 20, 0x0a11}};
+        static const dma_status st[] = {{0, 7}, {2, 0}};
+        dma_multi_case("three loads", list, zero, 7, 3, hit, COUNT(hit), st, COUNT(st));
+    }
+
+    /* A no-op takes 1 character, a LOAD 8, whichever channel runs it. */
+    {
+        static const uint16_t nop[] = {0x4000, 0x4020}, l1[] = {0x0910, 0x4020},
+                              l0[] = {0x0810, 0x4020}, l2[] = {0x0a10, 0x4020};
+        static const dma_status st[] = {{0, 7}, {1, 0}};
+        static const dma_list middle[3] = {LIST(nop), LIST(l1), LIST(nop)};
+        static const dma_hit middle_hit[] = {{0, 5, 0x0910}};
+        dma_multi_case("no-op, LOAD, no-op", middle, zero, 7, 2, middle_hit, COUNT(middle_hit),
+                       st, COUNT(st));
+        static const dma_list outer[3] = {LIST(l0), LIST(nop), LIST(l2)};
+        static const dma_hit outer_hit[] = {{0, 4, 0x0810}, {0, 13, 0x0a10}};
+        dma_multi_case("LOAD, no-op, LOAD", outer, zero, 7, 2, outer_hit, COUNT(outer_hit),
+                       st, COUNT(st));
+
+        /* Two channels: their slots are 3 and then 4 or 11. */
+        static const dma_status two_01[] = {{0, 3}, {1, 0}}, two_02[] = {{0, 5}, {1, 0}},
+                                two_12[] = {{0, 6}, {1, 0}};
+        static const dma_list n01[3] = {LIST(nop), LIST(l1), NONE};
+        static const dma_hit n01_hit[] = {{0, 4, 0x0910}};
+        dma_multi_case("channels 0 and 1, no-op then LOAD", n01, zero, 3, 2, n01_hit,
+                       COUNT(n01_hit), two_01, COUNT(two_01));
+        static const dma_list l02[3] = {LIST(l0), NONE, LIST(l2)};
+        static const dma_hit l02_hit[] = {{0, 3, 0x0810}, {0, 11, 0x0a10}};
+        dma_multi_case("channels 0 and 2, LOAD, LOAD", l02, zero, 5, 2, l02_hit,
+                       COUNT(l02_hit), two_02, COUNT(two_02));
+        static const dma_list n12[3] = {NONE, LIST(nop), LIST(l2)};
+        static const dma_hit n12_hit[] = {{0, 4, 0x0a10}};
+        dma_multi_case("channels 1 and 2, no-op then LOAD", n12, zero, 6, 2, n12_hit,
+                       COUNT(n12_hit), two_12, COUNT(two_12));
+        static const dma_list l01[3] = {LIST(l0), LIST(l1), NONE};
+        static const dma_hit l01_hit[] = {{0, 3, 0x0810}, {0, 11, 0x0910}};
+        dma_multi_case("channels 0 and 1, LOAD, LOAD", l01, zero, 3, 2, l01_hit,
+                       COUNT(l01_hit), two_01, COUNT(two_01));
+
+        /* One channel alone runs at character 2 whichever it is. */
+        static const dma_list only1[3] = {NONE, LIST(l1), NONE}, only2[3] = {NONE, NONE, LIST(l2)};
+        static const dma_hit only1_hit[] = {{0, 2, 0x0910}}, only2_hit[] = {{0, 2, 0x0a10}};
+        static const dma_status one_1[] = {{0, 2}, {1, 0}}, one_2[] = {{0, 4}, {1, 0}};
+        dma_multi_case("channel 1 alone", only1, zero, 2, 2, only1_hit, COUNT(only1_hit),
+                       one_1, COUNT(one_1));
+        dma_multi_case("channel 2 alone", only2, zero, 4, 2, only2_hit, COUNT(only2_hit),
+                       one_2, COUNT(one_2));
+    }
+
+    /* A paused channel takes no slot and is not counted. */
+    {
+        static const uint16_t a[] = {0x0810, 0x0811, 0x0812, 0x4020},
+                              b[] = {0x1002, 0x0910, 0x4020},
+                              c[] = {0x0a10, 0x0a11, 0x0a12, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const uint8_t slow[3] = {0, 255, 0};
+        static const dma_hit hit[] = {{0, 4, 0x0810}, {0, 13, 0x0a10}, {1, 3, 0x0811},
+                                      {1, 11, 0x0a11}, {2, 3, 0x0812}, {2, 11, 0x0a12}};
+        static const dma_status st[] = {{0, 7}};
+        dma_multi_case("paused channel 1", list, slow, 7, 3, hit, COUNT(hit), st, COUNT(st));
+    }
+
+    /* A channel whose pause ends on a line takes a slot on that line. */
+    {
+        static const uint16_t a[] = {0x0810, 0x0811, 0x0812, 0x4020},
+                              b[] = {0x1001, 0x0910, 0x4020},
+                              c[] = {0x0a10, 0x0a11, 0x0a12, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const dma_hit hit[] = {{0, 4, 0x0810}, {0, 13, 0x0a10}, {1, 4, 0x0811},
+                                      {1, 12, 0x0910}, {1, 20, 0x0a11}, {2, 4, 0x0812},
+                                      {2, 13, 0x0a12}};
+        static const dma_status st[] = {{0, 7}, {2, 5}};
+        dma_multi_case("pause ends on a line", list, zero, 7, 3, hit, COUNT(hit), st, COUNT(st));
+    }
+
+    /* PAUSE 2 on every channel, prescalers 0, 1 and 2. */
+    {
+        static const uint16_t a[] = {0x1002, 0x0810, 0x4020}, b[] = {0x1002, 0x0910, 0x4020},
+                              c[] = {0x1002, 0x0a10, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const uint8_t pre[3] = {0, 1, 2};
+        static const dma_hit hit[] = {{2, 2, 0x0810}, {4, 2, 0x0910}, {6, 2, 0x0a10}};
+        static const dma_status st[] = {{0, 7}, {3, 6}, {5, 4}, {7, 0}};
+        dma_multi_case("three prescalers", list, pre, 7, 8, hit, COUNT(hit), st, COUNT(st));
+    }
+
+    /* A prescaler write on channel 1 leaves channels 0 and 2 alone. */
+    {
+        static const uint16_t a[] = {0x1006, 0x0810, 0x4020}, b[] = {0x1006, 0x0910, 0x4020},
+                              c[] = {0x1006, 0x0a10, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const uint8_t pre[3] = {5, 5, 5};
+        static const dma_hit hit[] = {{33, 2, 0x0910}, {36, 3, 0x0810}, {36, 11, 0x0a10}};
+        static const dma_status st[] = {{0, 7}, {34, 5}, {37, 0}};
+        dma_multi_start(list, pre, 7);
+        dma_multi_run("prescaler write on channel 1", 3, hit, COUNT(hit), st, COUNT(st));
+        dma_multi_write(0x6c06, 5);
+        dma_multi_run("prescaler write on channel 1", 38, hit, COUNT(hit), st, COUNT(st));
+    }
+
+    /* STOP first on each channel in turn, the others run no-op, no-op, STOP. */
+    for (unsigned c = 0; c < 3; ++c) {
+        static const uint16_t run[] = {0x4000, 0x4000, 0x4020};
+        const dma_list list[3] = {c == 0 ? (dma_list)LIST(stop) : (dma_list)LIST(run),
+                                  c == 1 ? (dma_list)LIST(stop) : (dma_list)LIST(run),
+                                  c == 2 ? (dma_list)LIST(stop) : (dma_list)LIST(run)};
+        const dma_status st[] = {{0, (uint8_t)(7 & ~(1u << c))}, {2, 0}};
+        dma_multi_case("STOP on one channel", list, zero, 7, 3, NULL, 0, st, COUNT(st));
+    }
+
+    /* Registers with no function change nothing, before or during play. */
+    {
+        static const uint16_t a[] = {0x1002, 0x0810, 0x4020}, b[] = {0x1002, 0x0910, 0x4020},
+                              c[] = {0x1002, 0x0a10, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const uint8_t pre[3] = {2, 2, 2};
+        static const dma_hit hit[] = {{6, 4, 0x0810}, {6, 12, 0x0910}, {6, 20, 0x0a10}};
+        static const dma_status st[] = {{0, 7}, {7, 0}};
+        static const uint16_t unused[] = {0x6c03, 0x6c07, 0x6c0b, 0x6c0c, 0x6c0d, 0x6c0e};
+        dma_multi_start(list, pre, 7);
+        for (uint32_t line = 0; line < 8; ++line) {
+            for (size_t i = 0; i < COUNT(unused); ++i)
+                dma_multi_write(unused[i], 0xff);
+            dma_multi_run("unused registers", line + 1, hit, COUNT(hit), st, COUNT(st));
+        }
+    }
+
+    /* The mask reads back its low three bits only; 6C04h reads as unmapped. */
+    memset(&dma_device, 0, sizeof(dma_device));
+    dma_multi_write(0x6c0f, 0xff);
+    CHECK(gx4000_asic_read(&dma_device, 0x6c0f) == 7);
+    dma_multi_write(0x6c0f, 0x78);
+    CHECK(gx4000_asic_read(&dma_device, 0x6c0f) == 0);
+    dma_multi_write(0x6c0f, 0x05);
+    CHECK(gx4000_asic_read(&dma_device, 0x6c0f) == 5);
+    CHECK(gx4000_asic_read(&dma_device, 0x6c04) == 0xff);
+
+    /* Disable channel 0 after the HSYNC and before its slot, then enable it. */
+    {
+        static const uint16_t a[] = {0x0810, 0x0811, 0x4020}, b[] = {0x0910, 0x0911, 0x4020},
+                              c[] = {0x0a10, 0x0a11, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const dma_hit hit[] = {{0, 4, 0x0910}, {0, 12, 0x0a10}, {1, 4, 0x0810},
+                                      {1, 12, 0x0911}, {1, 20, 0x0a11}};
+        static const dma_status st[] = {{0, 6}, {1, 7}};
+        dma_multi_start(list, zero, 7);
+        dma_multi_at(0, 0, 0, 0x6c0f, 6);
+        dma_multi_run("disable before the slot", 1, hit, COUNT(hit), st, COUNT(st));
+        dma_multi_write(0x6c0f, 7);
+        dma_multi_run("enable again", 2, hit, COUNT(hit), st, COUNT(st));
+
+        /* Disable channel 1 after channel 0 ran; channel 2 takes its slot. */
+        static const dma_hit later[] = {{0, 4, 0x0810}, {0, 12, 0x0a10}};
+        static const dma_status later_status[] = {{0, 5}};
+        dma_multi_start(list, zero, 7);
+        dma_multi_at(0, 0, 5, 0x6c0f, 5);
+        dma_multi_run("disable the middle channel", 1, later, COUNT(later), later_status,
+                      COUNT(later_status));
+
+        /* Disable every pending channel after channel 0 ran. */
+        static const dma_hit last[] = {{0, 4, 0x0810}, {1, 2, 0x0811}};
+        static const dma_status last_status[] = {{0, 1}, {2, 0}};
+        dma_multi_start(list, zero, 7);
+        dma_multi_at(0, 0, 5, 0x6c0f, 1);
+        dma_multi_run("disable the last pending channels", 3, last, COUNT(last), last_status,
+                      COUNT(last_status));
+
+        /* Disable everything after the HSYNC. */
+        static const dma_hit none_hit[] = {{1, 4, 0x0810}, {1, 12, 0x0910}, {1, 20, 0x0a10}};
+        static const dma_status none_status[] = {{0, 0}, {1, 7}};
+        dma_multi_start(list, zero, 7);
+        dma_multi_at(0, 0, 0, 0x6c0f, 0);
+        dma_multi_run("disable all", 1, none_hit, COUNT(none_hit), none_status, COUNT(none_status));
+        dma_multi_write(0x6c0f, 7);
+        dma_multi_run("enable all", 2, none_hit, COUNT(none_hit), none_status, COUNT(none_status));
+
+        /* Writing the same mask again, in any slot, changes nothing. */
+        static const dma_hit same_hit[] = {{0, 4, 0x0810}, {0, 12, 0x0910}, {0, 20, 0x0a10},
+                                           {1, 4, 0x0811}, {1, 12, 0x0911}, {1, 20, 0x0a11}};
+        static const dma_status same_status[] = {{0, 7}, {2, 0}};
+        dma_multi_start(list, zero, 7);
+        dma_multi_at(0, 0, 0, 0x6c0f, 7);
+        dma_multi_at(1, 0, 6, 0x6c0f, 7);
+        dma_multi_at(2, 1, 0, 0x6c0f, 7);
+        dma_multi_at(3, 1, 13, 0x6c0f, 7);
+        dma_multi_run("mask rewrite", 3, same_hit, COUNT(same_hit), same_status,
+                      COUNT(same_status));
+    }
+
+    /* Writing the enable bit again does not cut a pause short. */
+    {
+        static const uint16_t a[] = {0x1003, 0x0810, 0x4020};
+        static const dma_list list[3] = {LIST(a), NONE, NONE};
+        static const uint8_t pre[3] = {5, 0, 0};
+        static const dma_hit hit[] = {{18, 2, 0x0810}};
+        static const dma_status st[] = {{0, 1}, {19, 0}};
+        dma_multi_start(list, pre, 1);
+        for (uint32_t line = 0; line < 19; ++line) {
+            dma_multi_run("enable on every line", line + 1, hit, COUNT(hit), st, COUNT(st));
+            dma_multi_write(0x6c0f, 1);
+        }
+        dma_multi_run("enable on every line", 20, hit, COUNT(hit), st, COUNT(st));
+    }
+
+    /* Start, stop and restart one channel at a time. */
+    {
+        static const uint16_t a[] = {0x0810, 0x0811, 0x4020},
+                              b[] = {0x0910, 0x4020, 0x0911, 0x4020},
+                              c[] = {0x0a10, 0x4020, 0x0a11, 0x4020, 0x0a12, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const dma_hit hit[] = {{0, 2, 0x0910}, {2, 2, 0x0911}, {4, 2, 0x0910},
+                                      {6, 2, 0x0a10}, {8, 3, 0x0810}, {8, 11, 0x0a11},
+                                      {9, 3, 0x0811}};
+        static const dma_status st[] = {{0, 2}, {1, 0}, {2, 2}, {3, 0}, {4, 2}, {5, 0},
+                                        {6, 4}, {7, 0}, {8, 5}, {9, 1}, {10, 0}};
+        dma_multi_start(list, zero, 2);
+        dma_multi_run("start channel 1", 2, hit, COUNT(hit), st, COUNT(st));
+        dma_multi_write(0x6c0f, 2);
+        dma_multi_run("restart channel 1", 4, hit, COUNT(hit), st, COUNT(st));
+        dma_multi_write(0x6c04, 0);
+        dma_multi_write(0x6c05, 0x41);
+        dma_multi_write(0x6c0f, 2);
+        dma_multi_run("restart from the start", 6, hit, COUNT(hit), st, COUNT(st));
+        dma_multi_write(0x6c0f, 4);
+        dma_multi_run("start channel 2", 8, hit, COUNT(hit), st, COUNT(st));
+        dma_multi_write(0x6c0f, 5);
+        dma_multi_run("start channels 0 and 2", 11, hit, COUNT(hit), st, COUNT(st));
+    }
+
+    dma_multi_disabled("channel 1", 1);
+    dma_multi_disabled("channel 2", 2);
+
+    /* Known limit: rewriting an address keeps pause and loop state. */
+    {
+        static const uint16_t b[] = {0x1003, 0x0910, 0x4020};
+        static const dma_list list[3] = {NONE, LIST(b), NONE};
+        static const dma_hit hit[] = {{3, 2, 0x0911}};
+        static const dma_status st[] = {{0, 2}, {4, 0}};
+        dma_multi_start(list, zero, 2);
+        dma_ram[0x4180] = 0x11;
+        dma_ram[0x4181] = 0x09;
+        dma_multi_run("address rewrite in a pause", 2, hit, COUNT(hit), st, COUNT(st));
+        dma_multi_write(0x6c04, 0x80);
+        dma_multi_write(0x6c05, 0x41);
+        dma_multi_run("address rewrite in a pause", 5, hit, COUNT(hit), st, COUNT(st));
+
+        static const uint16_t a[] = {0x2001, 0x0810, 0x4001, 0x0811, 0x4020};
+        static const dma_list loop[3] = {LIST(a), NONE, NONE};
+        static const dma_hit loop_hit[] = {{1, 2, 0x0810}, {3, 2, 0x0810}, {5, 2, 0x0811}};
+        static const dma_status loop_status[] = {{0, 1}, {6, 0}};
+        dma_multi_start(loop, zero, 1);
+        dma_ram[0x4080] = 0x01;
+        dma_ram[0x4081] = 0x40;
+        dma_ram[0x4082] = 0x12;
+        dma_ram[0x4083] = 0x08;
+        dma_multi_run("address rewrite in a loop", 2, loop_hit, COUNT(loop_hit), loop_status,
+                      COUNT(loop_status));
+        dma_multi_write(0x6c00, 0x80);
+        dma_multi_write(0x6c01, 0x40);
+        dma_multi_run("address rewrite in a loop", 7, loop_hit, COUNT(loop_hit), loop_status,
+                      COUNT(loop_status));
+    }
+
+    /* Reset in the middle of a sequence. */
+    {
+        static const uint16_t a[] = {0x0810, 0x0811, 0x0812, 0x4020},
+                              b[] = {0x0910, 0x0911, 0x0912, 0x4020},
+                              c[] = {0x0a10, 0x0a11, 0x0a12, 0x4020};
+        static const dma_list list[3] = {LIST(a), LIST(b), LIST(c)};
+        static const dma_hit hit[] = {{0, 4, 0x0810}, {0, 12, 0x0910}, {0, 20, 0x0a10},
+                                      {1, 4, 0x0811}, {1, 12, 0x0911}, {1, 20, 0x0a11}};
+        static const dma_status st[] = {{0, 7}, {2, 0}};
+        dma_multi_start(list, zero, 7);
+        dma_multi_run("before reset", 2, hit, COUNT(hit), st, COUNT(st));
+        memset(&dma_device, 0, sizeof(dma_device));
+        CHECK(gx4000_asic_read(&dma_device, 0x6c0f) == 0);
+        dma_multi_run("after reset", 6, hit, COUNT(hit), st, COUNT(st));
+    }
+}
+
 static void dma_state_test(void)
 {
     dma_state_pause("PAUSE 4095 prescaler 255", 0x1fff, 255, 1048320);
@@ -1728,6 +2195,8 @@ static void dma_state_test(void)
     dma_state_idle("disabled loop", 4);
     dma_state_enable(true);
     dma_state_expect("resumed loop", 5, after, COUNT(after), true);
+
+    dma_multi_test();
 
     puts("ASIC DMA channel state verified pause, repeat and control-bit boundaries");
 }
