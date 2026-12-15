@@ -10,6 +10,10 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef GEEKS4K_VERSION
+#error "GEEKS4K_VERSION comes from the CMake build of the VERSION file"
+#endif
+
 #define CHECK(condition)                                                     \
     do {                                                                     \
         if (!(condition)) {                                                  \
@@ -611,7 +615,7 @@ int main(int argc, char **argv)
     CHECK(core.serialize_size() == 0);
     struct retro_system_info info;
     core.get_system_info(&info);
-    CHECK(info.library_version != NULL && strcmp(info.library_version, "0.8.0") == 0);
+    CHECK(info.library_version != NULL && strcmp(info.library_version, GEEKS4K_VERSION) == 0);
     CHECK(!info.need_fullpath && strcmp(info.valid_extensions, "cpr") == 0);
     struct retro_system_av_info av;
     core.get_system_av_info(&av);
