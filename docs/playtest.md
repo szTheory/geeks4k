@@ -152,8 +152,8 @@ exact build.
 
 - An authored guest timing diagnostic and a race comparison protocol.
 - AY noise and volume envelopes.
-- ASIC sound DMA on channel 0: load, pause with its prescaler, repeat, loop,
-  no-op and stop.
+- ASIC sound DMA on all three channels: load, pause with its prescaler, repeat,
+  loop, no-op and stop.
 - The ASIC screen split is honored during scanout.
 - Gate array CPU wait states.
 
@@ -161,18 +161,32 @@ exact build.
 
 The experimental build covers part of the stock console: a nominal PAL
 raster, a cropped 640×200 picture without overscan, AY tones with noise and volume envelopes and gate array CPU wait
-states. Sound DMA runs channel 0 only, without contention: load, pause with its
-prescaler, repeat, loop, no-op and stop. An authored cartridge and a direct
-device test in the source tree cover pause and repeat; that cartridge is not
-part of the playtest bundle. Sound DMA timing follows the Arnold V
-specification 1.4 and line counts reported from a real Amstrad 6128 Plus, so
-applying it to the GX4000 is an inference. A pause count of 1 with a nonzero
-prescaler follows the specification formula and is unmeasured. Keeping pause
-and loop state while a channel is disabled is this project's choice, with no
-hardware evidence. The wait timings are Amstrad CPC values and applying them to
+states. Sound DMA runs all three channels in the order 0, 1, 2, without
+contention, each with load, pause with its prescaler, repeat, loop, no-op and
+stop. Authored cartridges and a direct device test in the source tree cover
+pause, repeat, start, stop, restart, status, the slot order and the per-channel
+state; those cartridges are not part of the playtest bundle. Sound DMA timing
+follows the Arnold V specification 1.4 and line counts reported from a real
+Amstrad 6128 Plus for one and three channels with one-cycle instructions. The
+two-channel spacing, a paused channel taking no slot and the eight-character
+spacing after a LOAD follow the specification and are unmeasured. The offset
+from the real HSYNC edge is unverified, and applying any of it to the GX4000 is
+an inference. A pause count of 1 with a nonzero prescaler follows the
+specification formula and is unmeasured. Keeping pause and loop state while a
+channel is disabled is this project's choice, with no hardware evidence.
+Rewriting a channel address keeps that channel's pause and loop state. What
+happens when the CPU disables a channel in the middle of a line is unobserved.
+Bits 4 to 6 of the control register at 6C0Fh read zero because DMA interrupts
+are not modelled, and addresses 6C00h to 6C0Eh read FFh and do not mirror the
+control register. There is no arbitration with the CPU and no cycle stealing.
+Upper ROM select 7 reads cartridge page 1, as an unmodified GX4000 does
+according to the corrected revision of the specification. The original
+specification and a 6128 Plus use page 3 for select 7. Two documentation pages
+and one other model-specific source agree on that split, no raw hardware dump
+was seen, and the GX4000 case rests on documentation and not on a measurement.
+The wait timings are Amstrad CPC values and applying them to
 the GX4000 is an inference. Where memory and I/O accesses land within a stretched cycle is
 unverified. The release check uses the bundled cartridges in a headless Linux
 libretro frontend and supports no claim of commercial compatibility. Steam
-Deck RetroArch play, exact hardware timing, ASIC soft scroll, sound DMA
-channels 1 and 2, DMA interrupts and cycle stealing and save states remain
-open.
+Deck RetroArch play, exact hardware timing, ASIC soft scroll, DMA interrupts
+and save states remain open.

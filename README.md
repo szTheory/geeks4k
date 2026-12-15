@@ -19,10 +19,14 @@ AY fixture checks programmable noise, mixer gating and volume envelopes. The
 sound DMA fixture checks one channel 0 list from guest RAM, including
 HSYNC-relative AY updates, guest stop and resume, and command STOP. A second
 authored sound DMA cartridge checks pause with its prescaler, repeat, loop and
-status at expected line numbers, and a direct device test covers their boundary
-cases. The second cartridge is not part of the playtest bundle. The AY and both
-sound DMA cartridges compare native PCM with both libretro stereo callback
-paths. The tests compare equivalent amounts of guest work across different call
+status at expected line numbers. A third cartridge with four stages runs all
+three channels together and covers start, stop, restart, status and the slot
+order, and a direct device test covers their per-channel state and boundary
+cases. A fourth authored cartridge selects upper ROM values through port DFxx
+and pins the page that the C000h window reads. The second, third and fourth
+cartridges are not part of the playtest bundle. The AY and all three sound DMA
+cartridges compare native PCM with both libretro stereo callback paths. The
+tests compare equivalent amounts of guest work across different call
 boundaries and check that rejected CPR loads preserve the running machine. The
 wait state witness times instructions, unaligned pairs and IM1 acknowledge against
 published Amstrad CPC timings and CPC hardware measurements. The shorter IM1
@@ -31,14 +35,32 @@ Applying any of these timings to the GX4000 is an inference. Where memory and
 I/O accesses land within a stretched cycle is unverified.
 
 The diagnostic uses a nominal PAL clock, a cropped 640×200 legacy display,
-and digital AY audio. Sound DMA runs channel 0 only, without contention: load,
-pause with its prescaler, repeat, loop, no-op and stop. Its timing follows the
-Arnold V specification 1.4 and line counts reported from a real Amstrad 6128
-Plus, so applying it to the GX4000 is an inference. A pause count of 1 with a
-nonzero prescaler follows the specification formula and is unmeasured. Keeping
-pause and loop state while a channel is disabled is this project's choice, with
-no hardware evidence. Channels 1 and 2, DMA interrupts and cycle stealing
-remain open. Analog output, GX4000 game compatibility, host pacing
+and digital AY audio. Sound DMA runs all three channels in the order 0, 1, 2,
+without contention, each with load, pause with its prescaler, repeat, loop,
+no-op and stop. Its timing follows the Arnold V specification 1.4 and line
+counts reported from a real Amstrad 6128 Plus for one and three channels with
+one-cycle instructions. The two-channel spacing, a paused channel taking no
+slot and the eight-character spacing after a LOAD follow the specification and
+are unmeasured. The offset from the real HSYNC edge is unverified, and applying
+any of it to the GX4000 is an inference. A pause count of 1 with a nonzero
+prescaler follows the specification formula and is unmeasured. Keeping pause
+and loop state while a channel is disabled is this project's choice, with no
+hardware evidence. Rewriting a channel address keeps that channel's pause and
+loop state. What happens when the CPU disables a channel in the middle of a
+line is unobserved. Bits 4 to 6 of the control register at 6C0Fh read zero
+because DMA interrupts are not modelled, and addresses 6C00h to 6C0Eh read FFh
+and do not mirror the control register. There is no arbitration with the CPU and
+no cycle stealing.
+
+Upper ROM select 7 reads cartridge page 1, as an unmodified GX4000 does
+according to the corrected revision of the specification. The original
+specification and a 6128 Plus use page 3 for select 7. Two documentation pages
+and one other model-specific source agree on that split, no raw hardware dump
+was seen, and the GX4000 case rests on documentation and not on a
+measurement. Selections 0 to 6, 8 and 127 read page 1, and selections 128 to 159
+read pages 0 to 31, with the same pages repeating for 160 to 255. A page the
+cartridge does not hold reads zero. Analog output, GX4000 game compatibility,
+host pacing
 and exact hardware timing are outside these checks.
 
 ## Local libretro core
