@@ -2810,6 +2810,103 @@ static void split_native_test(const char *path)
     puts("authored ASIC screen split, buffer switch and ordinary removal verified");
 }
 
+/* Upper ROM select: the guest writes each value to port DFxx and copies the
+ * byte at C000h to a log. Banks 1 to 8 and 31 carry their number as a tag. */
+enum {
+    ROM_SELECT_LOG = 0x9200,
+    ROM_SELECT_COUNT = 16,
+    ROM_SELECT_CLEAR = 0xff
+};
+
+static const uint8_t rom_select_value[ROM_SELECT_COUNT] = {
+    0, 1, 6, 7, 8, 127, 128, 129, 130, 131, 135, 136, 137, 159, 160, 255
+};
+
+/* Expected C000h byte, with the reset default first (page 1). */
+static const uint8_t rom_select_expected[ROM_SELECT_COUNT + 1] = {
+    0xa1,
+    0xa1, 0xa1, 0xa1, 0xa1, 0xa1, 0xa1,
+    0xf3,
+    0xa1, 0xa2, 0xa3, 0xa7, 0xa8,
+    0x00,
+    0xbf, 0xf3, 0xbf
+};
+
+static fixture make_rom_select_cartridge(void)
+{
+    static const uint8_t halt = 0x76, di = 0xf3;
+    fixture code = {0};
+    append(&code, &di, 1);
+    for (unsigned i = 0; i <= ROM_SELECT_COUNT; ++i)
+        store_byte(&code, (uint16_t)(ROM_SELECT_LOG + i), ROM_SELECT_CLEAR);
+    copy_byte(&code, 0xc000, ROM_SELECT_LOG);
+    for (unsigned i = 0; i < ROM_SELECT_COUNT; ++i) {
+        out_byte(&code, 0xdf, rom_select_value[i]);
+        copy_byte(&code, 0xc000, (uint16_t)(ROM_SELECT_LOG + 1 + i));
+    }
+    append(&code, &halt, 1);
+
+    fixture image = {0};
+    append(&image, "RIFF\0\0\0\0Ams!", 12);
+    chunk(&image, "cb00", code.bytes, code.size);
+    static const uint8_t banks[] = {1, 2, 3, 4, 5, 6, 7, 8, 31};
+    for (size_t i = 0; i < sizeof(banks); ++i) {
+        const uint8_t tag[2] = {(uint8_t)(0xa0 + banks[i]), (uint8_t)(0x50 + banks[i])};
+        char name[5];
+        snprintf(name, sizeof(name), "cb%02u", banks[i]);
+        chunk(&image, name, tag, sizeof(tag));
+    }
+    put_little32(image.bytes + 4, (uint32_t)(image.size - 8));
+    return image;
+}
+
+static void rom_select_run(gx4000 *machine, const char *label)
+{
+    for (uint32_t tick = 0; tick < PAL_FRAME_TICKS; tick += 4)
+        CHECK(gx4000_advance(machine, 4));
+    for (unsigned i = 0; i <= ROM_SELECT_COUNT; ++i) {
+        const unsigned got = gx4000_diagnostic_ram(machine, (uint16_t)(ROM_SELECT_LOG + i));
+        const unsigned expected = rom_select_expected[i];
+        const unsigned select = i == 0 ? 0 : rom_select_value[i - 1];
+        if (got != expected) {
+            fprintf(stderr, "%s: log %u (%s select %u): got %02X, expected %02X\n", label, i,
+                    i == 0 ? "reset" : "after", select, got, expected);
+            exit(EXIT_FAILURE);
+        }
+        CHECK(got != ROM_SELECT_CLEAR);
+    }
+}
+
+static void rom_select_native_test(const char *path)
+{
+    const fixture generated = make_rom_select_cartridge();
+    if (path != NULL) {
+        const fixture image = read_fixture(path);
+        CHECK(image.size == generated.size && memcmp(image.bytes, generated.bytes, image.size) == 0);
+    }
+    gx4000 *machine = boot(&generated);
+    rom_select_run(machine, "first run");
+
+    /* Reset must bring back page 1. The log is stale RAM, so wait for the
+     * guest to clear it and to write the first byte again. */
+    CHECK(gx4000_reset(machine));
+    uint32_t waited = 0;
+    while (gx4000_diagnostic_ram(machine, ROM_SELECT_LOG) != ROM_SELECT_CLEAR && waited < 4096) {
+        CHECK(gx4000_advance(machine, 4));
+        waited += 4;
+    }
+    CHECK(gx4000_diagnostic_ram(machine, ROM_SELECT_LOG) == ROM_SELECT_CLEAR);
+    waited = 0;
+    while (gx4000_diagnostic_ram(machine, ROM_SELECT_LOG) == ROM_SELECT_CLEAR && waited < 4096) {
+        CHECK(gx4000_advance(machine, 4));
+        waited += 4;
+    }
+    CHECK(gx4000_diagnostic_ram(machine, ROM_SELECT_LOG) == rom_select_expected[0]);
+    rom_select_run(machine, "after reset");
+    gx4000_destroy(machine);
+    puts("upper ROM select 7 reads page 1; selections 128 to 255 read pages 0 to 31");
+}
+
 static void emit(const fixture *image, const char *path)
 {
     FILE *file = fopen(path, "wb");
@@ -2857,6 +2954,15 @@ int main(int argc, char **argv)
         dma_channels_native_test(argv[2]);
         return EXIT_SUCCESS;
     }
+    if (argc == 3 && strcmp(argv[1], "emit-rom-select") == 0) {
+        const fixture image = make_rom_select_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "rom-select") == 0) {
+        rom_select_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
     if (argc == 3 && strcmp(argv[1], "emit-av") == 0) {
         const fixture image = make_cartridge(0xb5, 0x80);
         emit(&image, argv[2]);
@@ -2896,6 +3002,8 @@ int main(int argc, char **argv)
         legacy_irq_test();
     else if (strcmp(argv[1], "dma-state") == 0)
         dma_state_test();
+    else if (strcmp(argv[1], "rom-select") == 0)
+        rom_select_native_test(NULL);
     else
         CHECK(false);
     return EXIT_SUCCESS;
