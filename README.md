@@ -17,19 +17,28 @@ in signed 48 kHz PCM. The enhanced fixture checks an unlocked ASIC palette,
 a pad-driven sprite and both legacy and programmable raster interrupts. The
 AY fixture checks programmable noise, mixer gating and volume envelopes. The
 sound DMA fixture checks one channel 0 list from guest RAM, including
-HSYNC-relative AY updates, guest stop and resume, and command STOP. Both
-fixtures compare native PCM with both libretro stereo callback paths. The tests
-compare equivalent amounts of guest work across different call boundaries
-and check that rejected CPR loads preserve the running machine. The wait
-state witness times instructions, unaligned pairs and IM1 acknowledge against
+HSYNC-relative AY updates, guest stop and resume, and command STOP. A second
+authored sound DMA cartridge checks pause with its prescaler, repeat, loop and
+status at expected line numbers, and a direct device test covers their boundary
+cases. The second cartridge is not part of the playtest bundle. The AY and both
+sound DMA cartridges compare native PCM with both libretro stereo callback
+paths. The tests compare equivalent amounts of guest work across different call
+boundaries and check that rejected CPR loads preserve the running machine. The
+wait state witness times instructions, unaligned pairs and IM1 acknowledge against
 published Amstrad CPC timings and CPC hardware measurements. The shorter IM1
 acknowledge after some instructions is inferred from CPC IM 2 measurements.
 Applying any of these timings to the GX4000 is an inference. Where memory and
 I/O accesses land within a stretched cycle is unverified.
 
 The diagnostic uses a nominal PAL clock, a cropped 640×200 legacy display,
-and digital AY audio. DMA coverage is limited to channel 0 LOAD, NOP and STOP
-without contention. Analog output, GX4000 game compatibility, host pacing
+and digital AY audio. Sound DMA runs channel 0 only, without contention: load,
+pause with its prescaler, repeat, loop, no-op and stop. Its timing follows the
+Arnold V specification 1.4 and line counts reported from a real Amstrad 6128
+Plus, so applying it to the GX4000 is an inference. A pause count of 1 with a
+nonzero prescaler follows the specification formula and is unmeasured. Keeping
+pause and loop state while a channel is disabled is this project's choice, with
+no hardware evidence. Channels 1 and 2, DMA interrupts and cycle stealing
+remain open. Analog output, GX4000 game compatibility, host pacing
 and exact hardware timing are outside these checks.
 
 ## Local libretro core

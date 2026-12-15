@@ -152,7 +152,8 @@ exact build.
 
 - An authored guest timing diagnostic and a race comparison protocol.
 - AY noise and volume envelopes.
-- One ASIC sound DMA command list: load, no-op and stop on channel 0.
+- ASIC sound DMA on channel 0: load, pause with its prescaler, repeat, loop,
+  no-op and stop.
 - The ASIC screen split is honored during scanout.
 - Gate array CPU wait states.
 
@@ -160,11 +161,18 @@ exact build.
 
 The experimental build covers part of the stock console: a nominal PAL
 raster, a cropped 640×200 picture without overscan, AY tones with noise and volume envelopes and gate array CPU wait
-states. Sound DMA covers only the load, no-op and stop commands on channel 0.
-The wait timings are Amstrad CPC values and applying them to the GX4000 is an
-inference. Where memory and I/O accesses land within a stretched cycle is
+states. Sound DMA runs channel 0 only, without contention: load, pause with its
+prescaler, repeat, loop, no-op and stop. An authored cartridge and a direct
+device test in the source tree cover pause and repeat; that cartridge is not
+part of the playtest bundle. Sound DMA timing follows the Arnold V
+specification 1.4 and line counts reported from a real Amstrad 6128 Plus, so
+applying it to the GX4000 is an inference. A pause count of 1 with a nonzero
+prescaler follows the specification formula and is unmeasured. Keeping pause
+and loop state while a channel is disabled is this project's choice, with no
+hardware evidence. The wait timings are Amstrad CPC values and applying them to
+the GX4000 is an inference. Where memory and I/O accesses land within a stretched cycle is
 unverified. The release check uses the bundled cartridges in a headless Linux
 libretro frontend and supports no claim of commercial compatibility. Steam
-Deck RetroArch play, exact hardware timing, ASIC soft scroll, the other sound
-DMA commands and channels, DMA interrupts and cycle stealing and save states
-remain open.
+Deck RetroArch play, exact hardware timing, ASIC soft scroll, sound DMA
+channels 1 and 2, DMA interrupts and cycle stealing and save states remain
+open.
