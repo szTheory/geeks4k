@@ -35,6 +35,10 @@ enum {
     DMA_LIST_STATUSES = 5,
     DMA_LIST_SEGMENTS = 3,
     DMA_LIST_CAPTURE_TICKS = 20 * PAL_FRAME_TICKS,
+    DMA_CHANNELS_STATUS = 0x9130,
+    DMA_CHANNELS_STATUS_BYTES = 11,
+    DMA_CHANNELS_MARKERS = 1,
+    DMA_CHANNELS_CAPTURE_TICKS = 4 * PAL_FRAME_TICKS,
     READBACK = 0x9000,
     PAD_READBACK = 0x9002,
     PAD2_READBACK = 0x9003,
@@ -517,6 +521,88 @@ static fixture make_dma_list_cartridge(void)
     store_byte(&code, 0x6c0f, 1);
     dma_wait_stopped(&code);
     copy_byte(&code, 0x6c0f, DMA_LIST_STATUS + 4);
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static void dma_wait_idle(fixture *code, uint8_t mask)
+{
+    const uint8_t poll[] = {
+        0x3a, 0x0f, 0x6c, /* LD A,(&6C0F) */
+        0xe6, mask,       /* AND mask */
+        0x20, 0xf9        /* JR NZ,poll */
+    };
+    append(code, poll, sizeof(poll));
+}
+
+static void store_words(fixture *code, uint16_t address, const uint16_t *words, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        store_byte(code, (uint16_t)(address + 2 * i), (uint8_t)words[i]);
+        store_byte(code, (uint16_t)(address + 2 * i + 1), (uint8_t)(words[i] >> 8));
+    }
+}
+
+/* Three lists, one per channel, each loading its own AY volume register. */
+static const uint16_t dma_channels_list0[] = {
+    0x080f, 0x4000, 0x080c, 0x1004, 0x0809, 0x0800, 0x4020
+};
+static const uint16_t dma_channels_list1[] = {
+    0x090f, 0x1002, 0x090c, 0x2001, 0x0909, 0x090f, 0x4001, 0x0900, 0x4020
+};
+static const uint16_t dma_channels_list2[] = {
+    0x1001, 0x0a0f, 0x4000, 0x0a0c, 0x4020
+};
+
+static void dma_channels_address(fixture *code, unsigned channel, uint16_t address)
+{
+    store_byte(code, (uint16_t)(0x6c00 + 4 * channel), (uint8_t)address);
+    store_byte(code, (uint16_t)(0x6c01 + 4 * channel), (uint8_t)(address >> 8));
+}
+
+static fixture make_dma_channels_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3, halt = 0x76;
+    append(&code, &di, 1);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+
+    /* Every tone and noise input is held high, so each register only sets a
+     * level and the PCM is the sum of the three levels. */
+    out_byte(&code, 0xf7, 0x82);
+    ay_write(&code, 7, 0x3f);
+    ay_write(&code, 8, 0);
+    ay_write(&code, 9, 0);
+    ay_write(&code, 10, 0);
+    ay_select(&code, 0);
+    out_byte(&code, 0xf7, 0x92);
+
+    /* Base RAM remains the source after this page is covered by ASIC RAM. */
+    store_words(&code, 0x4000, dma_channels_list0, sizeof(dma_channels_list0) / sizeof(*dma_channels_list0));
+    store_words(&code, 0x4040, dma_channels_list1, sizeof(dma_channels_list1) / sizeof(*dma_channels_list1));
+    store_words(&code, 0x4080, dma_channels_list2, sizeof(dma_channels_list2) / sizeof(*dma_channels_list2));
+    for (unsigned i = 0; i < DMA_CHANNELS_STATUS_BYTES; ++i)
+        store_byte(&code, (uint16_t)(DMA_CHANNELS_STATUS + i), 0xff);
+    map_asic(&code);
+
+    /* Stage 1: three lists with prescalers 0, 1 and 2 play at once. */
+    dma_channels_address(&code, 0, 0x4000);
+    dma_channels_address(&code, 1, 0x4040);
+    dma_channels_address(&code, 2, 0x4080);
+    store_byte(&code, 0x6c02, 0);
+    store_byte(&code, 0x6c06, 1);
+    store_byte(&code, 0x6c0a, 2);
+    store_byte(&code, DMA_MARKER, 1);
+    store_byte(&code, 0x6c0f, 7);
+    copy_byte(&code, 0x6c0f, DMA_CHANNELS_STATUS);
+    dma_wait_idle(&code, 4);
+    copy_byte(&code, 0x6c0f, DMA_CHANNELS_STATUS + 1);
+    dma_wait_idle(&code, 1);
+    copy_byte(&code, 0x6c0f, DMA_CHANNELS_STATUS + 2);
+    dma_wait_idle(&code, 7);
+    copy_byte(&code, 0x6c0f, DMA_CHANNELS_STATUS + 3);
     append(&code, &halt, 1);
     return wrap_cartridge(&code, 0);
 }
@@ -1294,6 +1380,148 @@ static void dma_list_native_test(const char *path)
            (unsigned long long)anchor[2]);
 }
 
+typedef struct {
+    uint16_t line;
+    uint8_t offset;
+    uint8_t reg;
+    uint8_t value;
+} dma_channels_change;
+
+/* Expected AY changes, written out by hand from the lists and the slot rule:
+ * a character offset after the HSYNC, first execution at 1 + n for n active
+ * channels, then 8 after a LOAD and 1 after anything else. Unmeasured on
+ * hardware except for one and three channels with one-cycle instructions. */
+static const dma_channels_change dma_channels_stage1[] = {
+    {0, 4, 8, 15}, {0, 12, 9, 15}, {2, 2, 8, 12}, {3, 4, 10, 15},
+    {5, 3, 9, 12}, {5, 11, 10, 12}, {7, 3, 8, 9}, {7, 11, 9, 9},
+    {8, 3, 8, 0}, {8, 11, 9, 15}, {10, 2, 9, 9}, {11, 2, 9, 15},
+    {13, 2, 9, 0}
+};
+
+static uint8_t dma_channels_seen[3][DMA_CHANNELS_CAPTURE_TICKS + 1];
+static uint8_t dma_channels_want[3][DMA_CHANNELS_CAPTURE_TICKS + 1];
+static uint64_t dma_channels_edge[DMA_CHANNELS_MARKERS + 1];
+
+static void dma_channels_apply(unsigned stage, const dma_channels_change *change)
+{
+    const uint64_t tick = dma_channels_edge[stage] +
+                          (uint64_t)change->line * DMA_LINE_TICKS + 4u * change->offset;
+    CHECK(change->reg >= 8 && change->reg <= 10 && tick <= DMA_CHANNELS_CAPTURE_TICKS);
+    for (uint64_t t = tick; t <= DMA_CHANNELS_CAPTURE_TICKS; ++t)
+        dma_channels_want[change->reg - 8][t] = change->value;
+}
+
+static void dma_channels_table(unsigned stage, const dma_channels_change *table, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        dma_channels_apply(stage, &table[i]);
+}
+
+static int dma_channels_level(unsigned volume)
+{
+    switch (volume) {
+    case 0: return 0;
+    case 7: return 240;
+    case 8: return 350;
+    case 9: return 510;
+    case 10: return 745;
+    case 11: return 1088;
+    case 12: return 1587;
+    case 13: return 2316;
+    case 14: return 3379;
+    case 15: return 4930;
+    default: CHECK(false); return 0;
+    }
+}
+
+static void dma_channels_replay(gx4000 *machine, uint32_t split, const int16_t *pcm, size_t count)
+{
+    enum { PCM_CAPACITY = DMA_CHANNELS_CAPTURE_TICKS * 48 / 4000 };
+    static int16_t replay[PCM_CAPACITY];
+    size_t first, second = 0;
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance_audio(machine, split, replay, PCM_CAPACITY, &first));
+    if (split < DMA_CHANNELS_CAPTURE_TICKS)
+        CHECK(gx4000_advance_audio(machine, DMA_CHANNELS_CAPTURE_TICKS - split, replay + first,
+                                   PCM_CAPACITY - first, &second));
+    CHECK(first + second == count && memcmp(pcm, replay, count * sizeof(*pcm)) == 0);
+}
+
+static void dma_channels_native_test(const char *path)
+{
+    enum { PCM_CAPACITY = DMA_CHANNELS_CAPTURE_TICKS * 48 / 4000 };
+    static int16_t pcm[PCM_CAPACITY];
+    const fixture image = read_fixture(path);
+    const fixture generated = make_dma_channels_cartridge();
+    CHECK(image.size == generated.size && memcmp(image.bytes, generated.bytes, image.size) == 0);
+    gx4000 *machine = boot(&image);
+    size_t count = 0;
+    unsigned marker = 0;
+
+    /* Pass 1: record the machine. The stage edge is the HSYNC that follows
+     * each marker, so the live CRTC column has to be read at the marker. */
+    for (uint64_t tick = 1; tick <= DMA_CHANNELS_CAPTURE_TICKS; ++tick) {
+        size_t n;
+        CHECK(gx4000_advance_audio(machine, 1, pcm + count, PCM_CAPACITY - count, &n));
+        count += n;
+        for (unsigned r = 0; r < 3; ++r)
+            dma_channels_seen[r][tick] = gx4000_diagnostic_ay_register(machine, 8 + r);
+        const unsigned next_marker = gx4000_diagnostic_ram(machine, DMA_MARKER);
+        if (next_marker != marker) {
+            CHECK(next_marker == marker + 1 && next_marker <= DMA_CHANNELS_MARKERS);
+            marker = next_marker;
+            dma_channels_edge[marker] = dma_first_slot(machine, tick) - 8;
+        }
+    }
+    CHECK(marker == DMA_CHANNELS_MARKERS && count == PCM_CAPACITY);
+
+    /* Pass 2: the literal tables and every tick. */
+    dma_channels_table(1, dma_channels_stage1, sizeof(dma_channels_stage1) / sizeof(*dma_channels_stage1));
+    for (uint64_t tick = 1; tick <= DMA_CHANNELS_CAPTURE_TICKS; ++tick)
+        for (unsigned r = 0; r < 3; ++r)
+            if (dma_channels_seen[r][tick] != dma_channels_want[r][tick]) {
+                unsigned stage = 0;
+                for (unsigned s = 1; s <= DMA_CHANNELS_MARKERS; ++s)
+                    if (dma_channels_edge[s] <= tick)
+                        stage = s;
+                fprintf(stderr, "DMA channels tick %llu (stage %u line %llu): register %u "
+                                "got %u, expected %u\n",
+                        (unsigned long long)tick, stage,
+                        (unsigned long long)(stage == 0 ? 0 : (tick - dma_channels_edge[stage]) / DMA_LINE_TICKS),
+                        8 + r, (unsigned)dma_channels_seen[r][tick],
+                        (unsigned)dma_channels_want[r][tick]);
+                exit(EXIT_FAILURE);
+            }
+    static const uint8_t status[DMA_CHANNELS_STATUS_BYTES] = {
+        7, 3, 2, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    };
+    for (unsigned i = 0; i < DMA_CHANNELS_STATUS_BYTES; ++i)
+        CHECK(gx4000_diagnostic_ram(machine, (uint16_t)(DMA_CHANNELS_STATUS + i)) == status[i]);
+
+    bool varied = false;
+    for (size_t i = 0; i < count; ++i) {
+        const uint64_t tick = ay_sample_tick(i);
+        const int expected = dma_channels_level(dma_channels_want[0][tick]) +
+                             dma_channels_level(dma_channels_want[1][tick]) +
+                             dma_channels_level(dma_channels_want[2][tick]);
+        CHECK(pcm[i] == expected);
+        varied |= pcm[i] != pcm[0];
+    }
+    CHECK(varied);
+
+    /* Reset while channels 0 and 1 are both inside a pause. */
+    const uint32_t inside = (uint32_t)(dma_channels_edge[1] + 4 * DMA_LINE_TICKS + 100);
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, inside));
+    for (unsigned r = 0; r < 3; ++r)
+        CHECK(gx4000_diagnostic_ay_register(machine, 8 + r) == dma_channels_want[r][inside]);
+    dma_channels_replay(machine, DMA_CHANNELS_CAPTURE_TICKS, pcm, count);
+    dma_channels_replay(machine, inside + 1, pcm, count);
+    gx4000_destroy(machine);
+    printf("ASIC DMA channels verified three lists from ticks %llu and %zu PCM samples\n",
+           (unsigned long long)dma_channels_edge[1], count);
+}
+
 /* The device test uses only the public asic.h functions. One line is one
  * HSYNC followed by two character clocks, and line 0 runs the first command. */
 enum { DMA_A = 0x0801, DMA_B = 0x0802, DMA_C = 0x0803, DMA_NO_LOAD = -1 };
@@ -2002,6 +2230,15 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "dma-list") == 0) {
         dma_list_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "emit-dma-channels") == 0) {
+        const fixture image = make_dma_channels_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "dma-channels") == 0) {
+        dma_channels_native_test(argv[2]);
         return EXIT_SUCCESS;
     }
     if (argc == 3 && strcmp(argv[1], "emit-av") == 0) {

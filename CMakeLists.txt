@@ -36,10 +36,11 @@ if(BUILD_TESTING)
         set(libretro_dma_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-dma.cpr")
         set(libretro_split_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-split.cpr")
         set(libretro_dma_list_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-dma-list.cpr")
+        set(libretro_dma_channels_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-dma-channels.cpr")
         add_custom_command(
             OUTPUT "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}"
                 "${libretro_ay_fixture}" "${libretro_dma_fixture}" "${libretro_split_fixture}"
-                "${libretro_dma_list_fixture}"
+                "${libretro_dma_list_fixture}" "${libretro_dma_channels_fixture}"
             COMMAND cartridge_diagnostic emit-av "${libretro_av_fixture}"
             COMMAND cartridge_diagnostic emit-asic "${libretro_asic_fixture}"
             COMMAND cartridge_diagnostic emit-timing "${libretro_timing_fixture}"
@@ -47,11 +48,12 @@ if(BUILD_TESTING)
             COMMAND cartridge_diagnostic emit-dma "${libretro_dma_fixture}"
             COMMAND cartridge_diagnostic emit-split "${libretro_split_fixture}"
             COMMAND cartridge_diagnostic emit-dma-list "${libretro_dma_list_fixture}"
+            COMMAND cartridge_diagnostic emit-dma-channels "${libretro_dma_channels_fixture}"
             DEPENDS cartridge_diagnostic VERBATIM)
         add_custom_target(libretro_fixtures DEPENDS
             "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}"
             "${libretro_ay_fixture}" "${libretro_dma_fixture}" "${libretro_split_fixture}"
-            "${libretro_dma_list_fixture}")
+            "${libretro_dma_list_fixture}" "${libretro_dma_channels_fixture}")
         add_executable(libretro_diagnostic tests/libretro_diagnostic.c)
         target_include_directories(libretro_diagnostic PRIVATE src)
         target_link_libraries(libretro_diagnostic PRIVATE geeks4k_machine ${CMAKE_DL_LIBS})
@@ -66,6 +68,10 @@ if(BUILD_TESTING)
             "${libretro_dma_list_fixture}")
         add_test(NAME gx4000_libretro_dma_list COMMAND libretro_diagnostic --dma-list
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_dma_list_fixture}")
+        add_test(NAME gx4000_dma_channels COMMAND cartridge_diagnostic dma-channels
+            "${libretro_dma_channels_fixture}")
+        add_test(NAME gx4000_libretro_dma_channels COMMAND libretro_diagnostic --dma-channels
+            "$<TARGET_FILE:geeks4k_libretro>" "${libretro_dma_channels_fixture}")
         add_test(NAME gx4000_screen_split COMMAND cartridge_diagnostic split "${libretro_split_fixture}")
         add_test(NAME gx4000_libretro_screen_split COMMAND libretro_diagnostic --split
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_split_fixture}")

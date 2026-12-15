@@ -27,5 +27,7 @@ gx4000_fetch gx4000_diagnostic_fetch(const gx4000 *machine);
 gx4000_raster_irq gx4000_diagnostic_irq(const gx4000 *machine);
 unsigned gx4000_diagnostic_character(const gx4000 *machine);
 uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine);
+/* A PSG register, or zero for an index of 16 and above. */
+uint8_t gx4000_diagnostic_ay_register(const gx4000 *machine, unsigned reg);
 
 #endif

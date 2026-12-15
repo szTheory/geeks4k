@@ -659,3 +659,8 @@ uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine)
 {
     return machine->hw.psg.reg[8];
 }
+
+uint8_t gx4000_diagnostic_ay_register(const gx4000 *machine, unsigned reg)
+{
+    return reg < 16 ? machine->hw.psg.reg[reg] : 0;
+}
