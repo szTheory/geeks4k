@@ -18,7 +18,9 @@ build=$(CDPATH='' cd -- "$1" && pwd)
 core="$build/geeks4k_libretro.so"
 diagnostic="$build/libretro_diagnostic"
 if [ ! -f "$core" ] || [ ! -x "$diagnostic" ] ||
-   [ ! -f "$build/libretro-av.cpr" ] || [ ! -f "$build/libretro-asic.cpr" ]; then
+   [ ! -f "$build/libretro-av.cpr" ] || [ ! -f "$build/libretro-asic.cpr" ] ||
+   [ ! -f "$build/libretro-ay.cpr" ] || [ ! -f "$build/libretro-dma.cpr" ] ||
+   [ ! -f "$build/libretro-split.cpr" ]; then
     printf 'Build the libretro module and CTest targets first\n' >&2
     exit 1
 fi
@@ -46,6 +48,9 @@ trap 'exit 1' HUP INT TERM
 cp "$core" "$temporary"
 cmp "$core" "$temporary"
 "$diagnostic" "$temporary" "$build/libretro-av.cpr" "$build/libretro-asic.cpr" >&2
+"$diagnostic" --ay "$temporary" "$build/libretro-ay.cpr" >&2
+"$diagnostic" --dma "$temporary" "$build/libretro-dma.cpr" >&2
+"$diagnostic" --split "$temporary" "$build/libretro-split.cpr" >&2
 artifact="$stage/geeks4k_libretro.so"
 if [ -e "$artifact" ]; then
     cmp "$core" "$artifact"
