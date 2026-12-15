@@ -32,6 +32,13 @@ if [ ! -f "$build/playtest-build.txt" ]; then
     printf 'Configure and build the libretro module and CTest targets first\n' >&2
     exit 1
 fi
+# A stale build directory would ship a core that disagrees with the guide.
+version=$(cat "$root/VERSION") || exit 1
+if ! grep -Fxq "geeks4k $version" "$build/playtest-build.txt"; then
+    printf 'Build directory was configured for a different VERSION than %s; rebuild\n' \
+        "$version" >&2
+    exit 1
+fi
 core=$("$root/tools/stage-libretro.sh" "$build")
 stage=$(dirname "$core")
 work=$(mktemp -d "$stage/.playtest.XXXXXX")

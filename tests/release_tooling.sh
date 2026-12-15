@@ -239,12 +239,22 @@ else
     mkdir -p "$pkg_root/docs"
     cp -R "$source_root/tools" "$pkg_root/tools"
     cp "$source_root/docs/playtest.md" "$pkg_root/docs/playtest.md"
+    cp "$source_root/VERSION" "$pkg_root/VERSION"
     cp "$source_root/LICENSE" "$source_root/NOTICE" "$source_root/THIRD-PARTY-NOTICES.txt" "$pkg_root/"
     fixture_dir "$work/pkg-build"
     if (cd "$pkg_root" && git init -q && git add -A &&
         git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
             commit -q -m fixture) >/dev/null 2>&1; then
         revision=$(git -C "$pkg_root" rev-parse HEAD)
+        # A build directory configured for another VERSION is refused before staging.
+        # This runs first because a good run leaves .local behind and dirties the root.
+        fixture_dir "$work/pkg-stale"
+        edit "$work/pkg-stale/playtest-build.txt" 's/^geeks4k .*/geeks4k 0.0.1/'
+        status=0
+        out=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-stale" "$revision" 2>&1 >/dev/null) || status=$?
+        if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'different VERSION'; then
+            fail "package accepted a stale build directory (status $status)"
+        fi
         if bundle=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-build" "$revision" 2>/dev/null); then
             [ -f "$bundle" ] || fail 'package printed a bundle path that does not exist'
             [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
