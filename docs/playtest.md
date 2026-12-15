@@ -1,8 +1,8 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.8.0, an experimental libretro core. With the
+This bundle is geeks4k version 0.9.0, an experimental libretro core. With the
 core and a cartridge loaded, RetroArch's menu title should read
-`geeks4k (0.8.0)`. Core Information stays empty because the bundle has no core
+`geeks4k (0.9.0)`. Core Information stays empty because the bundle has no core
 info file. It needs Linux x86_64 with GLIBC 2.14 or newer. These files have had
 no Steam Deck run and no RetroArch run on any machine, so the steps below have
 not been tried with them.

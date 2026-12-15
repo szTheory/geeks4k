@@ -1,6 +1,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(geeks4k LANGUAGES C)
 
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" GEEKS4K_VERSION LIMIT_COUNT 1)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION")
+if(NOT GEEKS4K_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "VERSION must hold one line of three dotted numbers")
+endif()
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
@@ -13,6 +19,7 @@ set_target_properties(geeks4k_machine PROPERTIES
 
 add_library(geeks4k_libretro MODULE src/libretro.c)
 target_link_libraries(geeks4k_libretro PRIVATE geeks4k_machine)
+target_compile_definitions(geeks4k_libretro PRIVATE GEEKS4K_VERSION=\"${GEEKS4K_VERSION}\")
 set_target_properties(geeks4k_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
 install(TARGETS geeks4k_libretro LIBRARY DESTINATION lib RUNTIME DESTINATION lib)
 
@@ -57,6 +64,7 @@ if(BUILD_TESTING)
             "${libretro_dma_list_fixture}" "${libretro_dma_channels_fixture}")
         add_executable(libretro_diagnostic tests/libretro_diagnostic.c)
         target_include_directories(libretro_diagnostic PRIVATE src)
+        target_compile_definitions(libretro_diagnostic PRIVATE GEEKS4K_VERSION=\"${GEEKS4K_VERSION}\")
         target_link_libraries(libretro_diagnostic PRIVATE geeks4k_machine ${CMAKE_DL_LIBS})
         add_dependencies(libretro_diagnostic libretro_fixtures geeks4k_libretro)
         add_test(NAME gx4000_ay COMMAND cartridge_diagnostic ay "${libretro_ay_fixture}")
@@ -86,8 +94,13 @@ if(BUILD_TESTING)
             "${libretro_timing_fixture}")
         set_tests_properties(gx4000_libretro_timing PROPERTIES TIMEOUT 30)
         set_tests_properties(gx4000_libretro_timing_replay PROPERTIES TIMEOUT 120)
+        add_test(NAME gx4000_release_tooling
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_tooling.sh"
+            "$<TARGET_FILE_DIR:geeks4k_libretro>")
+        set_tests_properties(gx4000_release_tooling PROPERTIES TIMEOUT 300)
         file(GENERATE OUTPUT "$<TARGET_FILE_DIR:geeks4k_libretro>/playtest-build.txt"
-            CONTENT "CMake ${CMAKE_VERSION}
+            CONTENT "geeks4k ${GEEKS4K_VERSION}
+CMake ${CMAKE_VERSION}
 Configuration $<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,default>
 C compiler ${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}
 ")

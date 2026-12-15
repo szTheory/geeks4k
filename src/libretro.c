@@ -6,6 +6,10 @@
 
 #include <string.h>
 
+#ifndef GEEKS4K_VERSION
+#error "GEEKS4K_VERSION comes from the CMake build of the VERSION file"
+#endif
+
 enum {
     PAL_FRAME_TICKS = 64 * 312 * 4,
     AUDIO_CAPACITY = (1ULL * PAL_FRAME_TICKS * GX4000_AUDIO_RATE + GX4000_TICK_RATE - 1) /
@@ -123,7 +127,7 @@ void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
         .library_name = "geeks4k",
-        .library_version = "0.8.0",
+        .library_version = GEEKS4K_VERSION,
         .valid_extensions = "cpr",
         .need_fullpath = false,
         .block_extract = false
