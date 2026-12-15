@@ -1,6 +1,8 @@
 #!/bin/sh
 # Mutation test for the release tooling. Each case edits a fresh copy of the
 # tree and expects tools/check-consistency.sh to refuse it.
+# The cartridge list is sourced later; shellcheck does not follow it.
+# shellcheck disable=SC2154
 set -eu
 export LC_ALL=C
 
@@ -8,9 +10,7 @@ if [ "$#" -ne 1 ]; then
     printf 'Usage: %s <cmake-build-dir>\n' "$0" >&2
     exit 2
 fi
-# Later release sections read the build directory; the version sections do not.
-build_dir=$1
-: "$build_dir"
+build_dir=$(CDPATH='' cd -- "$1" && pwd)
 
 source_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/geeks4k-release-tooling.XXXXXX")
@@ -68,8 +68,185 @@ expect_reject 'core suffixed literal' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\
 expect_reject 'test two-number literal' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"9.1\")/"'
 expect_reject 'cmake literal values' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/0.9.0-dev/"'
 
+# ---- runner, stage and package sections ----
+
+# shellcheck source=tools/cartridges.list
+. "$source_root/tools/cartridges.list"
+core_name=geeks4k_libretro.so
+
+# Stand-ins live in a temp bin placed first on PATH of child commands only.
+bin=$work/bin
+mkdir "$bin"
+stand_ins=''
+if ! { [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = x86_64 ]; }; then
+    cat >"$bin/readelf" <<'STUB'
+#!/bin/sh
+if [ "$1" = -h ]; then
+    printf '  Class:                             ELF64\n'
+    printf '  Type:                              DYN (Shared object file)\n'
+    printf '  Machine:                           Advanced Micro Devices X86-64\n'
+fi
+exit 0
+STUB
+    chmod +x "$bin/readelf"
+    stand_ins="$stand_ins readelf"
+fi
+probe=$work/sum-probe
+printf 'x\n' >"$probe"
+if command -v sha256sum >/dev/null 2>&1 &&
+   (cd "$work" && sha256sum sum-probe >sum-probe.sums && sha256sum -c sum-probe.sums) >/dev/null 2>&1; then
+    :
+else
+    cat >"$bin/sha256sum" <<'STUB'
+#!/bin/sh
+if [ "${1:-}" = -c ]; then
+    shift
+    exec shasum -a 256 -c "$@"
+fi
+exec shasum -a 256 "$@"
+STUB
+    chmod +x "$bin/sha256sum"
+    stand_ins="$stand_ins sha256sum"
+fi
+if ! tar --version 2>/dev/null | grep -q GNU; then
+    real_tar=$(command -v tar)
+    cat >"$bin/tar" <<STUB
+#!/bin/sh
+COPYFILE_DISABLE=1
+export COPYFILE_DISABLE
+for arg in "\$@"; do
+    shift
+    case "\$arg" in
+        --owner=*|--group=*|--mtime=*|--mode=*) ;;
+        *) set -- "\$@" "\$arg" ;;
+    esac
+done
+exec "$real_tar" "\$@"
+STUB
+    chmod +x "$bin/tar"
+    stand_ins="$stand_ins tar"
+fi
+printf 'release tooling: stand-ins used:%s\n' "${stand_ins:- none}"
+
+# fixture_dir DEST [OMIT]: core, diagnostic, build description and fixtures.
+fixture_dir() {
+    mkdir -p "$1"
+    cp "$build_dir/$core_name" "$build_dir/libretro_diagnostic" "$build_dir/playtest-build.txt" "$1/"
+    for cart in $cartridges; do
+        if [ "$cart" != "${2:-}" ]; then
+            cp "$build_dir/$cart" "$1/$cart"
+        fi
+    done
+}
+
+fail() {
+    failures="$failures
+$1"
+}
+
+# (a) the runner on the real build directory.
+if out=$("$source_root/tools/run-libretro-checks.sh" "$build_dir/libretro_diagnostic" \
+        "$build_dir/$core_name" "$build_dir" 2>&1 >/dev/null) &&
+   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 7 cartridges$'; then
+    :
+else
+    fail 'runner did not pass on the real build directory'
+fi
+
+# (b) the runner refuses each missing fixture by name.
+for name in $cartridges; do
+    dir=$work/runner-missing-$name
+    fixture_dir "$dir" "$name"
+    if out=$("$source_root/tools/run-libretro-checks.sh" "$dir/libretro_diagnostic" \
+            "$dir/$core_name" "$dir" 2>&1 >/dev/null); then
+        fail "runner accepted a directory without $name"
+    elif ! printf '%s\n' "$out" | grep -q "$name"; then
+        fail "runner refusal did not name $name"
+    elif printf '%s\n' "$out" | grep -q 'libretro checks passed'; then
+        fail "runner printed success without $name"
+    fi
+done
+
+# (c) a listed name with no mode arm is refused at run time.
+extra_tree=$work/extra-tree
+mkdir "$extra_tree"
+cp -R "$source_root/tools" "$extra_tree/tools"
+edit "$extra_tree/tools/cartridges.list" 's/^\(cartridges=".*\)"$/\1 libretro-extra.cpr"/'
+extra_names=$(. "$extra_tree/tools/cartridges.list"; set -- $cartridges; printf '%s last=%s' "$#" "$(eval "printf '%s' \"\${$#}\"")")
+[ "$extra_names" = '8 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
+fixture_dir "$work/runner-extra"
+printf 'dummy\n' >"$work/runner-extra/libretro-extra.cpr"
+status=0
+out=$("$extra_tree/tools/run-libretro-checks.sh" "$work/runner-extra/libretro_diagnostic" \
+    "$work/runner-extra/$core_name" "$work/runner-extra" 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'No libretro check'; then
+    fail "unmapped name not refused with status 1 (status $status)"
+fi
+
+# (d) stage: refuse every missing fixture before writing, then accept a complete build.
+stage_root=$work/stage-root
+mkdir "$stage_root"
+cp -R "$source_root/tools" "$stage_root/tools"
+for name in $cartridges; do
+    dir=$work/stage-missing-$name
+    fixture_dir "$dir" "$name"
+    if out=$(PATH="$bin:$PATH" "$stage_root/tools/stage-libretro.sh" "$dir" 2>&1 >/dev/null); then
+        fail "stage accepted a build without $name"
+    elif ! printf '%s\n' "$out" | grep -q "$name"; then
+        fail "stage refusal did not name $name"
+    fi
+    if [ -e "$stage_root/.local" ]; then
+        fail "stage left .local behind when $name was missing"
+        rm -rf "$stage_root/.local"
+    fi
+done
+fixture_dir "$work/stage-complete"
+if artifact=$(PATH="$bin:$PATH" "$stage_root/tools/stage-libretro.sh" "$work/stage-complete" 2>/dev/null); then
+    [ -f "$artifact" ] || fail 'stage printed a path that does not exist'
+else
+    fail 'stage refused a complete build'
+fi
+
+# (e) package: run the real script on a temporary git root.
+if ! command -v git >/dev/null 2>&1; then
+    printf 'package run skipped: git is not available\n'
+else
+    pkg_root=$work/pkg-root
+    mkdir -p "$pkg_root/docs"
+    cp -R "$source_root/tools" "$pkg_root/tools"
+    cp "$source_root/docs/playtest.md" "$pkg_root/docs/playtest.md"
+    cp "$source_root/LICENSE" "$source_root/NOTICE" "$source_root/THIRD-PARTY-NOTICES.txt" "$pkg_root/"
+    fixture_dir "$work/pkg-build"
+    if (cd "$pkg_root" && git init -q && git add -A &&
+        git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
+            commit -q -m fixture) >/dev/null 2>&1; then
+        revision=$(git -C "$pkg_root" rev-parse HEAD)
+        if bundle=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-build" "$revision" 2>/dev/null); then
+            [ -f "$bundle" ] || fail 'package printed a bundle path that does not exist'
+            [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
+            expected=$(
+                {
+                    printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name"
+                    for name in $cartridges; do printf '%s\n' "$name"; done
+                } | sort
+            )
+            members=$(tar -tf "$bundle" | sort)
+            [ "$members" = "$expected" ] || fail "archive members differ from the list:
+$members"
+            case "$members" in
+                *timing*) fail 'archive carries the timing cartridge' ;;
+            esac
+        else
+            fail 'package run failed on the temporary root'
+        fi
+    else
+        printf 'package run skipped: could not create a temporary git repository\n'
+    fi
+fi
+
 if [ -n "$failures" ]; then
     printf '%s\n' "release tooling failures:$failures" >&2
     exit 1
 fi
 printf 'release tooling: %s mutations rejected\n' "$rejected"
+printf 'release tooling: stage, runner and package checks ok\n'
