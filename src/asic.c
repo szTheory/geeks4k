@@ -89,13 +89,17 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
             break;
         }
     } else if (address == 0x6c0f) {
+        /* Only a channel turned off changes: it leaves this line's slots,
+         * and the others keep their place in the count. A bit that stays
+         * set restarts nothing. */
+        const uint8_t turned_off = asic->dma_enabled & (uint8_t)~value & 7;
         asic->dma_enabled = value & 7;
-        if (asic->dma_enabled == 0) {
+        asic->dma_pending &= asic->dma_enabled;
+        if (asic->dma_pending == 0)
             asic->dma_delay = 0;
-            asic->dma_pending = 0;
-            for (unsigned number = 0; number < GX4000_DMA_CHANNELS; ++number)
+        for (unsigned number = 0; number < GX4000_DMA_CHANNELS; ++number)
+            if ((turned_off >> number & 1) != 0)
                 asic->dma[number].prescaler_written = false;
-        }
     }
 }
 
