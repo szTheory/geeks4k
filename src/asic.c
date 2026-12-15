@@ -41,7 +41,7 @@ uint8_t gx4000_asic_read(const gx4000_asic *asic, uint16_t address)
         return (uint8_t)(color >> ((address & 1) * 8));
     }
     if (address == 0x6c0f)
-        return (asic->raster_acknowledged ? 0x80 : 0) | asic->dma_enabled;
+        return (asic->raster_acknowledged ? 0x80 : 0) | (asic->dma_enabled & 7);
     return 0xff;
 }
 
@@ -74,47 +74,62 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
         asic->split_address = (asic->split_address & 0x3f00) | value;
     } else if (address == 0x6805) {
         asic->ivr = value;
-    } else if (address == 0x6c00) {
-        asic->dma[0].address = (asic->dma[0].address & 0xff00) | (value & 0xfe);
-    } else if (address == 0x6c01) {
-        asic->dma[0].address = (asic->dma[0].address & 0xff) | ((uint16_t)value << 8);
-    } else if (address == 0x6c02) {
-        asic->dma[0].prescaler = value;
-        /* A write while disabled has no unit to end. */
-        asic->dma[0].prescaler_written = asic->dma_enabled;
+    } else if (address >= 0x6c00 && address < 0x6c0c) {
+        /* Each channel has an address and a prescaler; the fourth byte of
+         * each group does nothing. */
+        const unsigned number = (address >> 2) & 3;
+        gx4000_dma_channel *channel = &asic->dma[number];
+        switch (address & 3) {
+        case 0: channel->address = (channel->address & 0xff00) | (value & 0xfe); break;
+        case 1: channel->address = (channel->address & 0xff) | ((uint16_t)value << 8); break;
+        case 2:
+            channel->prescaler = value;
+            /* A write while disabled has no unit to end. */
+            channel->prescaler_written = (asic->dma_enabled >> number & 1) != 0;
+            break;
+        }
     } else if (address == 0x6c0f) {
-        asic->dma_enabled = (value & 1) != 0;
-        if (!asic->dma_enabled) {
+        asic->dma_enabled = value & 7;
+        if (asic->dma_enabled == 0) {
             asic->dma_delay = 0;
-            asic->dma[0].prescaler_written = false;
+            asic->dma_pending = 0;
+            for (unsigned number = 0; number < GX4000_DMA_CHANNELS; ++number)
+                asic->dma[number].prescaler_written = false;
         }
     }
 }
 
 void gx4000_asic_dma_hsync(gx4000_asic *asic)
 {
-    gx4000_dma_channel *channel = &asic->dma[0];
-    const bool written = channel->prescaler_written;
-    channel->prescaler_written = false;
-    if (!asic->dma_enabled)
-        return; /* Pause state is frozen. */
+    uint8_t pending = 0;
+    unsigned active = 0;
+    for (unsigned number = 0; number < GX4000_DMA_CHANNELS; ++number) {
+        gx4000_dma_channel *channel = &asic->dma[number];
+        const bool written = channel->prescaler_written;
+        channel->prescaler_written = false;
+        if ((asic->dma_enabled >> number & 1) == 0)
+            continue; /* Pause state is frozen. */
 
-    if (channel->pause != 0) {
-        /* A prescaler write ends the unit in progress. */
-        if (written || channel->prescaler_count >= channel->prescaler) {
-            channel->prescaler_count = 0;
-            --channel->pause;
-        } else {
-            ++channel->prescaler_count;
+        if (channel->pause != 0) {
+            /* A prescaler write ends the unit in progress. */
+            if (written || channel->prescaler_count >= channel->prescaler) {
+                channel->prescaler_count = 0;
+                --channel->pause;
+            } else {
+                ++channel->prescaler_count;
+            }
+            if (channel->pause != 0)
+                continue; /* A paused channel takes no slot. */
         }
-        if (channel->pause != 0)
-            return;
+        pending |= (uint8_t)(1u << number);
+        ++active;
     }
 
-    /* Channel 0 executes after the dead and fetch character cycles, on the
-     * same line a pause ends. Collapse the transfer to one event for the
-     * no-contention case. */
-    asic->dma_delay = 2;
+    /* One dead character, then one fetch per active channel. Each channel
+     * executes in its own slot, in channel order, after its fetch. Collapse
+     * the transfer to one event for the no-contention case. */
+    asic->dma_pending = pending;
+    asic->dma_delay = active == 0 ? 0 : 1 + active;
 }
 
 bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load)
@@ -122,14 +137,22 @@ bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load
     if (asic->dma_delay == 0 || --asic->dma_delay != 0)
         return false;
 
-    gx4000_dma_channel *channel = &asic->dma[0];
+    /* The delay is nonzero only while a channel is pending. */
+    unsigned number = 0;
+    while ((asic->dma_pending >> number & 1) == 0)
+        ++number;
+    asic->dma_pending &= (uint8_t)~(1u << number);
+
+    gx4000_dma_channel *channel = &asic->dma[number];
     const uint16_t address = channel->address;
     const uint16_t command = ram[address] | ((uint16_t)ram[address + 1] << 8);
     channel->address += 2;
+    bool loaded = false;
     switch (command >> 12) {
     case 0: /* LOAD */
         *load = command;
-        return true;
+        loaded = true;
+        break;
     case 1: /* PAUSE; a count of zero is a no-op. */
         channel->pause = command & 0x0fff;
         channel->prescaler_count = 0;
@@ -147,10 +170,13 @@ bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load
             channel->address = channel->loop_address;
         }
         if ((command & 0x0020) != 0)
-            asic->dma_enabled = false;
+            asic->dma_enabled &= (uint8_t)~(1u << number);
         break;
     }
-    return false;
+    /* A LOAD takes eight characters before the next channel runs. */
+    if (asic->dma_pending != 0)
+        asic->dma_delay = loaded ? 8 : 1;
+    return loaded;
 }
 
 void gx4000_asic_overlay(const gx4000_asic *asic, unsigned x, unsigned y,

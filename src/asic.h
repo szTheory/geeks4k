@@ -36,9 +36,10 @@ typedef struct {
     uint8_t ivr;
     bool raster_pending;
     bool raster_acknowledged;
-    gx4000_dma_channel dma[GX4000_DMA_CHANNELS]; /* Only channel 0 runs. */
-    unsigned dma_delay;
-    bool dma_enabled;
+    gx4000_dma_channel dma[GX4000_DMA_CHANNELS];
+    unsigned dma_delay; /* Characters until the next pending channel runs. */
+    uint8_t dma_enabled; /* Bit c is channel c. */
+    uint8_t dma_pending; /* Channels with a slot on this line not yet run. */
 } gx4000_asic;
 
 void gx4000_asic_crtc_select(gx4000_asic *asic, uint8_t value);
