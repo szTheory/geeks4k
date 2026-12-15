@@ -81,8 +81,8 @@ is unavailable in the headless runner.
 
 ## Compare a Burnin’ Rubber race
 
-geeks4k has not been run with a commercial cartridge, so it may not load or
-play this game. The steps below describe how to compare it if it does.
+No commercial compatibility is claimed, so this game may not load or play
+correctly. The steps below describe how to compare it if it does.
 
 For this optional owner check, use the same private Burnin’ Rubber (EU) CPR
 in both hosts. Record its SHA-256 locally and keep the cartridge, captures,
