@@ -30,6 +30,10 @@ enum {
     DMA_LINE_TICKS = 64 * 4,
     DMA_MUTE_COMMAND = 32,
     DMA_CAPTURE_TICKS = 4 * PAL_FRAME_TICKS,
+    DMA_LIST_STATUS = 0x9120,
+    DMA_LIST_STATUSES = 4,
+    DMA_LIST_SEGMENTS = 2,
+    DMA_LIST_CAPTURE_TICKS = 20 * PAL_FRAME_TICKS,
     READBACK = 0x9000,
     PAD_READBACK = 0x9002,
     PAD2_READBACK = 0x9003,
@@ -442,6 +446,66 @@ static fixture make_dma_cartridge(void)
     ay_wait_loops(&code, 600);
     copy_byte(&code, 0x6c0f, DMA_FINISHED);
     const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static void dma_wait_stopped(fixture *code)
+{
+    const uint8_t poll[] = {
+        0x3a, 0x0f, 0x6c, /* LD A,(&6C0F) */
+        0xe6, 1,          /* AND 1 */
+        0x20, 0xf9        /* JR NZ,poll */
+    };
+    append(code, poll, sizeof(poll));
+}
+
+static fixture make_dma_list_cartridge(void)
+{
+    static const uint16_t list[] = {
+        /* Segment 1, prescaler 0. */
+        0x080f, 0x1000, 0x080c, 0x1001, 0x080f, 0x1005, 0x0809, 0x080f,
+        0x1fff, 0x0809, 0x4020,
+        /* Segment 2, prescaler 255: the list continues after STOP. */
+        0x1001, 0x080c, 0x1002, 0x0800, 0x4020
+    };
+    fixture code = {0};
+    const uint8_t di = 0xf3, halt = 0x76;
+    append(&code, &di, 1);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+
+    out_byte(&code, 0xf7, 0x82);
+    ay_write(&code, 0, 125);
+    ay_write(&code, 7, 0x3e);
+    ay_select(&code, 0);
+    out_byte(&code, 0xf7, 0x92);
+
+    for (size_t i = 0; i < sizeof(list) / sizeof(*list); ++i) {
+        const uint16_t address = (uint16_t)(0x4000 + 2 * i);
+        store_byte(&code, address, (uint8_t)list[i]);
+        store_byte(&code, address + 1, (uint8_t)(list[i] >> 8));
+    }
+    for (unsigned i = 0; i < DMA_LIST_STATUSES; ++i)
+        store_byte(&code, (uint16_t)(DMA_LIST_STATUS + i), 0xff);
+    map_asic(&code);
+    store_byte(&code, 0x6c00, 0);
+    store_byte(&code, 0x6c01, 0x40);
+
+    store_byte(&code, DMA_MARKER, 1);
+    store_byte(&code, 0x6c0f, 1);
+    copy_byte(&code, 0x6c0f, DMA_LIST_STATUS);
+    ay_wait_loops(&code, 16000); /* Lands inside the long pause. */
+    copy_byte(&code, 0x6c0f, DMA_LIST_STATUS + 1);
+    dma_wait_stopped(&code);
+    copy_byte(&code, 0x6c0f, DMA_LIST_STATUS + 2);
+
+    store_byte(&code, 0x6c02, 255);
+    store_byte(&code, DMA_MARKER, 2);
+    store_byte(&code, 0x6c0f, 1);
+    dma_wait_stopped(&code);
+    copy_byte(&code, 0x6c0f, DMA_LIST_STATUS + 3);
     append(&code, &halt, 1);
     return wrap_cartridge(&code, 0);
 }
@@ -1083,6 +1147,123 @@ static void dma_native_test(const char *path)
            (unsigned long long)loud, (unsigned long long)quiet, (unsigned long long)mute);
 }
 
+typedef struct {
+    uint16_t line; /* Enabled lines after the segment's first command. */
+    uint8_t volume;
+} dma_list_change;
+
+/* Expected AY volume changes, written out by hand from the list. The PAUSE 1
+ * row at prescaler 255 (segment 2) follows the specification formula and is
+ * unmeasured on hardware. */
+static const dma_list_change dma_list_first[] = {
+    {0, 15}, {2, 12}, {4, 15}, {10, 9}, {11, 15}, {4107, 9}
+};
+static const dma_list_change dma_list_second[] = {{256, 12}, {769, 0}};
+
+static unsigned dma_list_volume(const uint64_t anchor[DMA_LIST_SEGMENTS], uint64_t tick)
+{
+    static const struct {
+        const dma_list_change *change;
+        size_t count;
+    } segment[DMA_LIST_SEGMENTS] = {
+        {dma_list_first, sizeof(dma_list_first) / sizeof(*dma_list_first)},
+        {dma_list_second, sizeof(dma_list_second) / sizeof(*dma_list_second)}
+    };
+    unsigned volume = 0;
+    for (unsigned s = 0; s < DMA_LIST_SEGMENTS; ++s)
+        for (size_t i = 0; anchor[s] != 0 && i < segment[s].count; ++i)
+            if (tick >= anchor[s] + (uint64_t)segment[s].change[i].line * DMA_LINE_TICKS)
+                volume = segment[s].change[i].volume;
+    return volume;
+}
+
+static void dma_list_replay(gx4000 *machine, uint32_t split, const int16_t *pcm, size_t count)
+{
+    enum { PCM_CAPACITY = DMA_LIST_CAPTURE_TICKS * 48 / 4000 };
+    int16_t replay[PCM_CAPACITY];
+    size_t first, second = 0;
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance_audio(machine, split, replay, PCM_CAPACITY, &first));
+    if (split < DMA_LIST_CAPTURE_TICKS)
+        CHECK(gx4000_advance_audio(machine, DMA_LIST_CAPTURE_TICKS - split, replay + first,
+                                   PCM_CAPACITY - first, &second));
+    CHECK(first + second == count && memcmp(pcm, replay, count * sizeof(*pcm)) == 0);
+}
+
+static void dma_list_native_test(const char *path)
+{
+    enum { PCM_CAPACITY = DMA_LIST_CAPTURE_TICKS * 48 / 4000 };
+    const fixture image = read_fixture(path);
+    const fixture generated = make_dma_list_cartridge();
+    CHECK(image.size == generated.size && memcmp(image.bytes, generated.bytes, image.size) == 0);
+    gx4000 *machine = boot(&image);
+    int16_t pcm[PCM_CAPACITY];
+    size_t count = 0;
+    unsigned marker = 0;
+    uint64_t anchor[DMA_LIST_SEGMENTS] = {0};
+    uint64_t long_pause_seen = 0, second_marker = 0;
+
+    for (uint64_t tick = 1; tick <= DMA_LIST_CAPTURE_TICKS; ++tick) {
+        size_t n;
+        CHECK(gx4000_advance_audio(machine, 1, pcm + count, PCM_CAPACITY - count, &n));
+        count += n;
+        const unsigned next_marker = gx4000_diagnostic_ram(machine, DMA_MARKER);
+        if (next_marker != marker) {
+            CHECK(next_marker == marker + 1 && next_marker <= DMA_LIST_SEGMENTS);
+            marker = next_marker;
+            anchor[marker - 1] = dma_first_slot(machine, tick);
+            if (marker == 2)
+                second_marker = tick;
+        }
+        if (long_pause_seen == 0 && anchor[0] != 0 &&
+            gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 1) != 0xff)
+            long_pause_seen = tick;
+        const unsigned expected = dma_list_volume(anchor, tick);
+        const unsigned actual = gx4000_diagnostic_ay_volume_a(machine);
+        if (actual != expected) {
+            const unsigned segment = marker != 0 ? marker - 1 : 0;
+            fprintf(stderr, "DMA list AY volume at tick %llu (segment %u line %llu): "
+                            "got %u, expected %u\n",
+                    (unsigned long long)tick, segment + 1,
+                    (unsigned long long)((tick - anchor[segment]) / DMA_LINE_TICKS),
+                    actual, expected);
+            exit(EXIT_FAILURE);
+        }
+    }
+    CHECK(marker == DMA_LIST_SEGMENTS);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS) == 1);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 1) == 1);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 2) == 0);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 3) == 0);
+    /* Status 1 was read inside the long pause, and STOP ran on line 4108. */
+    CHECK(long_pause_seen > anchor[0] + 12 * DMA_LINE_TICKS &&
+          long_pause_seen < anchor[0] + 4107 * DMA_LINE_TICKS);
+    CHECK(second_marker > anchor[0] + 4108 * DMA_LINE_TICKS &&
+          second_marker < anchor[0] + 4110 * DMA_LINE_TICKS);
+    CHECK(count == PCM_CAPACITY);
+
+    bool positive = false, negative = false;
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned volume = dma_list_volume(anchor, ay_sample_tick(i));
+        const int expected = volume == 15 ? 4930 : volume == 12 ? 1587 : volume == 9 ? 510 : 0;
+        CHECK(abs(pcm[i]) == expected);
+        positive |= pcm[i] > 0;
+        negative |= pcm[i] < 0;
+    }
+    CHECK(positive && negative);
+
+    /* Reset inside the long pause, then replay whole and in two advances. */
+    const uint32_t inside = (uint32_t)(anchor[0] + 1000 * DMA_LINE_TICKS);
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, inside));
+    CHECK(gx4000_diagnostic_ay_volume_a(machine) == 15);
+    dma_list_replay(machine, DMA_LIST_CAPTURE_TICKS, pcm, count);
+    dma_list_replay(machine, inside + 1, pcm, count);
+    gx4000_destroy(machine);
+    printf("ASIC DMA list verified pause timing from ticks %llu and %llu with replay\n",
+           (unsigned long long)anchor[0], (unsigned long long)anchor[1]);
+}
+
 static void ay_marker_ticks(const fixture *image, uint64_t ticks[AY_MARKER_COUNT])
 {
     gx4000 *machine = boot(image);
@@ -1572,6 +1753,15 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "dma") == 0) {
         dma_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "emit-dma-list") == 0) {
+        const fixture image = make_dma_list_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "dma-list") == 0) {
+        dma_list_native_test(argv[2]);
         return EXIT_SUCCESS;
     }
     if (argc == 3 && strcmp(argv[1], "emit-av") == 0) {

@@ -557,12 +557,13 @@ int main(int argc, char **argv)
     const bool is_timing = argc == 5 && strcmp(argv[1], "--timing") == 0;
     const bool is_ay = argc == 4 && strcmp(argv[1], "--ay") == 0;
     const bool is_dma = argc == 4 && strcmp(argv[1], "--dma") == 0;
+    const bool is_dma_list = argc == 4 && strcmp(argv[1], "--dma-list") == 0;
     const bool is_split = argc == 4 && strcmp(argv[1], "--split") == 0;
     CHECK(is_timing || argc == 4);
     const char *mode = is_timing ? argv[2] : NULL;
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
-    if (is_ay || is_dma || is_split)
+    if (is_ay || is_dma || is_dma_list || is_split)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -634,11 +635,11 @@ int main(int argc, char **argv)
         test_screen_split(&core, argv[3]);
         core.deinit();
         puts("authored ASIC screen split frames match native output through libretro");
-    } else if (is_ay || is_dma) {
-        test_audio(&core, argv[3], is_dma ? 4 : AY_RUNS);
+    } else if (is_ay || is_dma || is_dma_list) {
+        test_audio(&core, argv[3], is_dma ? 4 : is_dma_list ? 20 : AY_RUNS);
         core.deinit();
         printf("authored %s PCM matches native output through both libretro callback paths\n",
-               is_dma ? "ASIC DMA" : "AY");
+               is_dma ? "ASIC DMA" : is_dma_list ? "ASIC DMA list" : "AY");
     } else {
         boot_test(&core, argv[2]);
         test_controls(&core, argv[3]);
