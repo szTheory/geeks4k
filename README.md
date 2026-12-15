@@ -47,7 +47,8 @@ prescaler follows the specification formula and is unmeasured. Keeping pause
 and loop state while a channel is disabled is this project's choice, with no
 hardware evidence. Rewriting a channel address keeps that channel's pause and
 loop state. What happens when the CPU disables a channel in the middle of a
-line is unobserved. Bits 4 to 6 of the control register at 6C0Fh read zero
+line is unobserved. A line too short for every active channel's slot is not
+modelled: the channels that miss it lose that line's step. Bits 4 to 6 of the control register at 6C0Fh read zero
 because DMA interrupts are not modelled, and addresses 6C00h to 6C0Eh read FFh
 and do not mirror the control register. There is no arbitration with the CPU and
 no cycle stealing.
