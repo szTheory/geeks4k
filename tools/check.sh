@@ -9,6 +9,7 @@ for program in cmake ctest; do
 done
 
 source_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+"$source_root/tools/check-consistency.sh"
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/geeks4k-check.XXXXXX")
 trap 'rm -rf "$build_dir"' EXIT
 trap 'exit 1' HUP INT TERM
