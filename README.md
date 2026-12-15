@@ -20,7 +20,10 @@ sound DMA fixture checks one channel 0 list from guest RAM, including
 HSYNC-relative AY updates, guest stop and resume, and command STOP. Both
 fixtures compare native PCM with both libretro stereo callback paths. The tests
 compare equivalent amounts of guest work across different call boundaries
-and check that rejected CPR loads preserve the running machine.
+and check that rejected CPR loads preserve the running machine. The wait
+state witness times instructions, unaligned pairs and IM1 acknowledge against
+published Amstrad CPC timings and CPC hardware measurements. Applying them to
+the GX4000 is an inference.
 
 The diagnostic uses a nominal PAL clock, a cropped 640×200 legacy display,
 and digital AY audio. DMA coverage is limited to channel 0 LOAD, NOP and STOP
