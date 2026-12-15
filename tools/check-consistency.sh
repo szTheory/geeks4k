@@ -111,7 +111,141 @@ want 'CMake VERSION read' "$(exact_count "$f" 'file(STRINGS "${CMAKE_CURRENT_SOU
 want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSION')" 1
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
 
-# sections for later plans
+# --- Section: shared helpers for the sections below --------------------------
+# norm FILE: the file's text on one line with blanks squeezed, so wrapping
+# never hides or invents a match.
+norm() {
+    tr '\n' ' ' <"$1" 2>/dev/null | tr -s ' '
+}
+
+# has_token FILE NAME: NAME as a whole token in the non-comment lines of FILE.
+# The delimiter class includes the hyphen and the dot, so a short name inside
+# a longer one does not count.
+has_token() {
+    ht_pat=$(printf '%s\n' "$2" | sed 's/\./\\./g')
+    grep -v '^[[:space:]]*#' "$1" 2>/dev/null |
+        grep -Eq "(^|[^A-Za-z0-9._-])${ht_pat}(\$|[^A-Za-z0-9._-])"
+}
+
+# set_line: turn sorted names on stdin into one line for a failure message.
+set_line() {
+    sort | tr '\n' ' '
+}
+
+# --- Section: cartridge list shape -------------------------------------------
+list=tools/cartridges.list
+cartridges=''
+list_ok=0
+if [ ! -f "$list" ]; then
+    fail "$list is missing"
+else
+    # shellcheck source=tools/cartridges.list
+    . "$root/$list"
+    count=0
+    for name in $cartridges; do
+        count=$((count + 1))
+        if ! printf '%s\n' "$name" | grep -Eq '^libretro-[a-z0-9-]+\.cpr$'; then
+            fail "list entry is not a libretro cartridge name: $name"
+        fi
+    done
+    if [ "$count" -eq 0 ]; then
+        fail "$list names no cartridges"
+    else
+        list_ok=1
+        dups=$(for name in $cartridges; do printf '%s\n' "$name"; done | sort | uniq -d | tr '\n' ' ')
+        [ -z "$dups" ] || fail "$list repeats: $dups"
+        for name in $cartridges; do
+            [ "$name" != libretro-timing.cpr ] || fail "$list must not name the timing cartridge"
+        done
+    fi
+fi
+
+# --- Section: guide cartridge bullets ----------------------------------------
+guide=docs/playtest.md
+if [ "$list_ok" -eq 1 ] && [ -f "$guide" ]; then
+    want_set=$(for name in $cartridges; do printf '%s\n' "$name"; done | sort | set_line)
+    have_set=$(grep '^- .libretro-[a-z0-9-]*\.cpr.' "$guide" |
+        sed 's/^- .\(libretro-[a-z0-9-]*\.cpr\).*/\1/' | sort | set_line)
+    if [ "$want_set" != "$have_set" ]; then
+        fail "guide bullets differ from the list: list [ $want_set] guide [ $have_set]"
+    fi
+
+    # --- Section: guide file table and the packager's fixed members ---------
+    fixed_members='geeks4k_libretro.so BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt'
+    want_set=$({ for name in $cartridges $fixed_members; do printf '%s\n' "$name"; done; } | sort | set_line)
+    have_set=$(grep '^| `' "$guide" | sed 's/^| `\([^`]*\)`.*/\1/' | sort | set_line)
+    if [ "$want_set" != "$have_set" ]; then
+        fail "guide file table differs from the archive members: expected [ $want_set] guide [ $have_set]"
+    fi
+    for name in $fixed_members; do
+        has_token tools/package-playtest.sh "$name" ||
+            fail "tools/package-playtest.sh does not name the archive member $name"
+    done
+
+    # --- Section: count words ------------------------------------------------
+    case "$count" in
+        5) word=five ;;
+        6) word=six ;;
+        7) word=seven ;;
+        8) word=eight ;;
+        9) word=nine ;;
+        *) word=''; fail "extend the count table for $count cartridges" ;;
+    esac
+    if [ -n "$word" ]; then
+        norm "$guide" | grep -qF -- "all $word cartridges" ||
+            fail "guide does not say: all $word cartridges"
+        norm README.md | grep -qF -- "$word authored cartridges" ||
+            fail "README.md does not say: $word authored cartridges"
+    fi
+
+    # --- Section: scripts use the list and the runner -----------------------
+    for f in tools/stage-libretro.sh tools/package-playtest.sh; do
+        for use in cartridges.list run-libretro-checks; do
+            grep -v '^[[:space:]]*#' "$f" 2>/dev/null | grep -Fq -- "$use" ||
+                fail "$f does not use $use"
+        done
+        hard=$(grep -v '^[[:space:]]*#' "$f" 2>/dev/null | grep -c '/libretro-' || true)
+        [ "$hard" = 0 ] || fail "$f hard-codes a cartridge name in a path"
+    done
+    runner=tools/run-libretro-checks.sh
+    grep -v '^[[:space:]]*#' "$runner" 2>/dev/null | grep -Fq 'cartridges.list' ||
+        fail "$runner does not source the list"
+    for name in $cartridges; do
+        has_token "$runner" "$name" || fail "$runner has no arm for $name"
+    done
+fi
+
+# --- Section: documents and unmeasured claims --------------------------------
+notes=docs/release-notes.md
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|no Steam Deck run|no RetroArch run'
+stale='not part of the playtest bundle'
+if [ ! -f "$notes" ]; then
+    fail "$notes is missing"
+fi
+oldifs=$IFS
+IFS='|'
+for phrase in $phrases; do
+    IFS=$oldifs
+    for f in "$guide" "$notes"; do
+        [ -f "$f" ] || continue
+        norm "$f" | grep -qF -- "$phrase" || fail "$f lacks the phrase: $phrase"
+    done
+    IFS='|'
+done
+IFS=$oldifs
+if [ -f "$notes" ] && [ -n "$version" ]; then
+    found=$(norm "$notes" | grep -Eo 'This is geeks4k version [0-9]+\.[0-9]+\.[0-9]+' || true)
+    if [ -z "$found" ]; then
+        fail "$notes has no statement: This is geeks4k version $version"
+    elif printf '%s\n' "$found" | grep -vFx -- "This is geeks4k version $version" | grep -q .; then
+        fail "$notes version statement disagrees with VERSION ($version)"
+    fi
+fi
+for f in "$guide" README.md; do
+    if [ -f "$f" ] && norm "$f" | grep -qF -- "$stale"; then
+        fail "$f places a cartridge outside the playtest bundle"
+    fi
+done
 
 if [ "$status" -eq 0 ]; then
     printf 'consistency: ok (version %s)\n' "$version"

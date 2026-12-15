@@ -68,6 +68,30 @@ expect_reject 'core suffixed literal' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\
 expect_reject 'test two-number literal' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"9.1\")/"'
 expect_reject 'cmake literal values' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/0.9.0-dev/"'
 
+# ---- cartridge, guide, script and document sections ----
+
+expect_reject 'guide bullet removed' 'edit docs/playtest.md "/^- .libretro-dma-channels\.cpr/d"'
+expect_reject 'guide bullet for an unlisted cartridge' 'printf "%s\n" "- \`libretro-extra.cpr\` is an extra." >>docs/playtest.md'
+expect_reject 'guide table cartridge row removed' 'edit docs/playtest.md "/^| \`libretro-ay\.cpr\`/d"'
+expect_reject 'guide table NOTICE row removed' 'edit docs/playtest.md "/^| \`NOTICE\`/d"'
+expect_reject 'list loses its last name' 'edit tools/cartridges.list "s/ libretro-split\.cpr\"/\"/"'
+expect_reject 'list gains a name' 'edit tools/cartridges.list "s/^\(cartridges=\".*\)\"\$/\1 libretro-extra.cpr\"/"'
+expect_reject 'guide count word stale' 'edit docs/playtest.md "s/all seven/all five/"'
+expect_reject 'README count word stale' 'edit README.md "s/seven authored cartridges/five authored cartridges/"'
+expect_reject 'stage hard-codes a cartridge path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/stage-libretro.sh'
+expect_reject 'package hard-codes a cartridge path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/package-playtest.sh'
+expect_reject 'package stops naming a fixed member' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/THIRD-PARTY-NOTICES\.txt/THIRD-PARTY-NOTICES.TXT/g"'
+expect_reject 'guide loses a required phrase' 'edit docs/playtest.md "s/two-channel spacing/two-channel gap/g"'
+expect_reject 'notes lose a required phrase' 'edit docs/release-notes.md "s/two-channel spacing/two-channel gap/g"'
+expect_reject 'release notes deleted' 'rm docs/release-notes.md'
+expect_reject 'notes version changed alone' 'edit docs/release-notes.md "s/version 0\.9\.0/version 0.9.1/"'
+expect_reject 'runner loses a list name arm' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
+expect_reject 'stale outside-the-bundle sentence in the guide' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>docs/playtest.md'
+expect_reject 'stale outside-the-bundle sentence in README' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>README.md'
+expect_reject 'stage stops using the runner' 'edit tools/stage-libretro.sh "s/run-libretro-checks/run-other-checks/g"'
+expect_reject 'package stops using the list' 'edit tools/package-playtest.sh "s/cartridges\.list/cartridges.lst/g"'
+expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'edit tools/package-playtest.sh "s/\([^A-Za-z0-9._-]\)NOTICE\([^A-Za-z0-9._-]\)/\1\2/g"'
+
 # ---- runner, stage and package sections ----
 
 # shellcheck source=tools/cartridges.list

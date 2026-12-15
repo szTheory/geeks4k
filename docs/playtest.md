@@ -12,7 +12,7 @@ not been tried with them.
 1. In Desktop Mode, download the Linux x86_64 playtest archive and its
    `.sha256` file into the same folder. In a terminal in that folder, run
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
-2. Extract the archive into its own folder. To check the core and all five
+2. Extract the archive into its own folder. To check the core and all seven
    cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
 3. Open RetroArch and find its cores folder in **Settings → Directory →
    Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
@@ -24,6 +24,28 @@ not been tried with them.
 
 See [RetroArch's manual core installation guide](https://docs.libretro.com/guides/download-cores/)
 for help locating the cores directory.
+
+## What is in the archive
+
+The archive holds these files and no others. The checksum file covers the core
+and the cartridges.
+
+| File | What it is |
+| --- | --- |
+| `geeks4k_libretro.so` | The libretro core. |
+| `libretro-av.cpr` | Authored cartridge, described below. |
+| `libretro-asic.cpr` | Authored cartridge, described below. |
+| `libretro-ay.cpr` | Authored cartridge, described below. |
+| `libretro-dma.cpr` | Authored cartridge, described below. |
+| `libretro-dma-list.cpr` | Authored cartridge, described below. |
+| `libretro-dma-channels.cpr` | Authored cartridge, described below. |
+| `libretro-split.cpr` | Authored cartridge, described below. |
+| `BUILD.txt` | Source commit, target, build tool versions and the geeks4k version. |
+| `LICENSE` | The project license. |
+| `NOTICE` | The project notice. |
+| `README.md` | This guide. |
+| `SHA256SUMS` | Checksums of the core and the cartridges. |
+| `THIRD-PARTY-NOTICES.txt` | Notices for third-party material. |
 
 ## Try the authored cartridges
 
@@ -40,12 +62,30 @@ for help locating the cores directory.
 - `libretro-dma.cpr` shows a black screen. At start it plays a very brief tick
   lasting under a tenth of a second, then stays silent. The frontend's own
   startup may hide the tick.
+- `libretro-dma-list.cpr` shows a black screen. It holds one AY tone and
+  plays one sound command list in three runs, one after another, the list
+  continuing after each stop, with prescalers 0, 255 and 3. The commands step
+  the tone's volume up and down in small steps. The first run holds one long
+  pause, the second uses prescaler 255 with short pauses, and the third puts a
+  short pause inside a repeated section. The volume ends at zero, so it
+  finishes silent. Some steps are too close together to hear apart. It is for
+  checking list timing in the headless test.
+- `libretro-dma-channels.cpr` shows a black screen. All three DMA channels
+  run lists at once, each setting the volume of its own AY channel while tone
+  and noise stay held high, so the output is the sum of three levels and
+  sounds like clicks and level steps, not a musical tone. The stages are three
+  lists with prescalers 0, 1 and 2 together, a restart of channel 1 alone, a
+  restart of the other two, and a stage where the CPU stops channel 1 while
+  the others play and restarts it. After the last list stops the output stays
+  at a constant level. It is for checking independent control of three
+  channels in the headless test.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near
   the upper left, plus single red dots. After about 0.2 seconds the same shape
   sits toward the right and stays there.
 
 Restart starts a cartridge again, so the AY and DMA start sounds should play
-again. This has not been observed in RetroArch.
+again. None of these sound descriptions has been observed in RetroArch. They
+come from the cartridge sources and the headless tests.
 
 ## Measure an authored timing run
 
@@ -148,14 +188,12 @@ last action that worked, and any visible input or pacing issues. The bundle
 includes its source revision and checksums so feedback can identify the
 exact build.
 
-## Changes since v0.2.0
+## Changes since the previous playtest bundle
 
-- An authored guest timing diagnostic and a race comparison protocol.
-- AY noise and volume envelopes.
-- ASIC sound DMA on all three channels: load, pause with its prescaler, repeat,
-  loop, no-op and stop.
-- The ASIC screen split is honored during scanout.
-- Gate array CPU wait states.
+- Sound lists gain pause with its prescaler, repeat and loop.
+- Three sound DMA channels run in slot order 0, 1, 2, each with its own list
+  and control.
+- The dma-list and dma-channels cartridges are now in the bundle.
 
 ## Limits
 
@@ -163,9 +201,9 @@ The experimental build covers part of the stock console: a nominal PAL
 raster, a cropped 640×200 picture without overscan, AY tones with noise and volume envelopes and gate array CPU wait
 states. Sound DMA runs all three channels in the order 0, 1, 2, without
 contention, each with load, pause with its prescaler, repeat, loop, no-op and
-stop. Authored cartridges and a direct device test in the source tree cover
-pause, repeat, start, stop, restart, status, the slot order and the per-channel
-state; those cartridges are not part of the playtest bundle. Sound DMA timing
+stop. The dma, dma-list and dma-channels cartridges in this bundle, plus a direct
+device test in the source tree, cover pause, repeat, start, stop, restart,
+status, the slot order and the per-channel state. Sound DMA timing
 follows the Arnold V specification 1.4 and line counts reported from a real
 Amstrad 6128 Plus for one and three channels with one-cycle instructions. The
 two-channel spacing, a paused channel taking no slot and the eight-character
