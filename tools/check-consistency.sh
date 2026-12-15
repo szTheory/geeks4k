@@ -19,12 +19,15 @@ trap 'exit 1' HUP INT TERM
 
 # exact_count FILE LINE: lines equal to LINE after stripping blanks at both ends.
 exact_count() {
+    # An unreadable file prints nothing, so num refuses it instead of reading 0.
+    [ -r "$1" ] || return 0
     sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$1" 2>/dev/null |
         grep -Fxc -- "$2" || true
 }
 
 # ere_count FILE ERE: lines matching the pattern.
 ere_count() {
+    [ -r "$1" ] || return 0
     grep -Ec -- "$2" "$1" 2>/dev/null || true
 }
 
