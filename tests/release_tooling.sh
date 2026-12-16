@@ -236,50 +236,87 @@ else
     fail 'stage refused a complete build'
 fi
 
-# (e) package: run the real script on a temporary git root.
+# (e) Package actual builds from two clean commits with the same VERSION.
+commit_fixture() {
+    git -C "$pkg_root" add -A &&
+        git -C "$pkg_root" -c user.name=test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false commit -q -m "$1"
+}
+
+expect_package_refusal() {
+    status=0
+    out=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$1" "$revision" 2>&1 >/dev/null) || status=$?
+    if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -Fq "$2"; then
+        fail "package refusal for $1 (status $status) did not report $2: $out"
+    elif ! printf '%s\n' "$out" | grep -Fq 'Run tools/build-playtest.sh'; then
+        fail "package refusal for $1 did not explain how to rebuild"
+    fi
+    [ ! -e "$pkg_root/.local" ] || fail "package staged files for $1"
+}
+
 if ! command -v git >/dev/null 2>&1; then
     printf 'package run skipped: git is not available\n'
 else
-    pkg_root=$work/pkg-root
-    mkdir -p "$pkg_root/docs"
-    cp -R "$source_root/tools" "$pkg_root/tools"
-    cp "$source_root/docs/playtest.md" "$pkg_root/docs/playtest.md"
-    cp "$source_root/VERSION" "$pkg_root/VERSION"
-    cp "$source_root/LICENSE" "$source_root/NOTICE" "$source_root/THIRD-PARTY-NOTICES.txt" "$pkg_root/"
-    fixture_dir "$work/pkg-build"
-    if (cd "$pkg_root" && git init -q && git add -A &&
-        git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
-            commit -q -m fixture) >/dev/null 2>&1; then
-        revision=$(git -C "$pkg_root" rev-parse HEAD)
-        # A build directory configured for another VERSION is refused before staging.
-        # This runs first because a good run leaves .local behind and dirties the root.
-        fixture_dir "$work/pkg-stale"
-        edit "$work/pkg-stale/playtest-build.txt" 's/^geeks4k .*/geeks4k 0.0.1/'
-        status=0
-        out=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-stale" "$revision" 2>&1 >/dev/null) || status=$?
-        if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'different VERSION'; then
-            fail "package accepted a stale build directory (status $status)"
+    fresh_copy
+    pkg_root=$copy
+    cp "$source_root/.gitignore" "$source_root/LICENSE" "$source_root/NOTICE" \
+        "$source_root/THIRD-PARTY-NOTICES.txt" "$pkg_root/"
+    git -C "$pkg_root" init -q
+    commit_fixture initial
+    PATH="$bin:$PATH" "$pkg_root/tools/build-playtest.sh" "$work/pkg-other"
+    printf '\nSame-version source change for the packaging test.\n' >>"$pkg_root/README.md"
+    if out=$(PATH="$bin:$PATH" "$pkg_root/tools/build-playtest.sh" "$work/pkg-dirty" 2>&1 >/dev/null); then
+        fail 'release builder accepted a dirty source tree'
+    elif ! printf '%s\n' "$out" | grep -Fq 'from a clean Git checkout'; then
+        fail 'release builder did not explain how to rebuild from a dirty source tree'
+    fi
+    [ ! -e "$work/pkg-dirty" ] || fail 'release builder left output from a dirty tree'
+    commit_fixture changed
+    revision=$(git -C "$pkg_root" rev-parse HEAD)
+    PATH="$bin:$PATH" "$pkg_root/tools/build-playtest.sh" "$work/pkg-build"
+
+    expect_package_refusal "$work/pkg-other" 'Build source mismatch'
+    expect_package_refusal "$build_dir" 'Build source identity is unverifiable'
+
+    cp -R "$work/pkg-build" "$work/pkg-invalid"
+    printf 'Source commit %s\n' "$(git -C "$pkg_root" rev-parse HEAD^)" \
+        >"$work/pkg-invalid/playtest-source.txt"
+    expect_package_refusal "$work/pkg-invalid" 'Build source identity is unverifiable'
+
+    cp -R "$work/pkg-build" "$work/pkg-mixed"
+    printf '\nchanged build output\n' >>"$work/pkg-mixed/$core_name"
+    expect_package_refusal "$work/pkg-mixed" 'Build source identity is unverifiable'
+
+    cp -R "$work/pkg-build" "$work/pkg-stale"
+    edit "$work/pkg-stale/playtest-build.txt" 's/^geeks4k .*/geeks4k 0.0.1/'
+    (
+        cd "$work/pkg-stale"
+        # shellcheck disable=SC2086
+        PATH="$bin:$PATH" sha256sum playtest-source.txt playtest-build.txt "$core_name" \
+            libretro_diagnostic $cartridges > playtest-inputs.sha256
+    )
+    expect_package_refusal "$work/pkg-stale" 'different VERSION'
+
+    if bundle=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-build" "$revision" 2>/dev/null); then
+        [ -f "$bundle" ] || fail 'package printed a bundle path that does not exist'
+        [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
+        expected=$(
+            {
+                printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name"
+                for name in $cartridges; do printf '%s\n' "$name"; done
+            } | sort
+        )
+        if ! tar -xOf "$bundle" BUILD.txt | grep -Fxq "Source commit $revision"; then
+            fail "archive does not identify the verified commit"
         fi
-        if bundle=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-build" "$revision" 2>/dev/null); then
-            [ -f "$bundle" ] || fail 'package printed a bundle path that does not exist'
-            [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
-            expected=$(
-                {
-                    printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name"
-                    for name in $cartridges; do printf '%s\n' "$name"; done
-                } | sort
-            )
-            members=$(tar -tf "$bundle" | sort)
-            [ "$members" = "$expected" ] || fail "archive members differ from the list:
+        members=$(tar -tf "$bundle" | sort)
+        [ "$members" = "$expected" ] || fail "archive members differ from the list:
 $members"
-            case "$members" in
-                *timing*) fail 'archive carries the timing cartridge' ;;
-            esac
-        else
-            fail 'package run failed on the temporary root'
-        fi
+        case "$members" in
+            *timing*) fail 'archive carries the timing cartridge' ;;
+        esac
     else
-        printf 'package run skipped: could not create a temporary git repository\n'
+        fail 'package run failed on the temporary root'
     fi
 fi
 

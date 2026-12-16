@@ -81,11 +81,22 @@ headless frontend with authored CPRs, and prints its digest-keyed path under
 to Fire 1 and Fire 2, and port one's Start to the guest Pause switch. The
 headless check leaves RetroArch and Steam Deck play qualification open.
 
-For a local milestone handoff, run
-`tools/package-playtest.sh build-libretro "$(git rev-parse HEAD)"` from the
-same clean source revision used for the build. The Linux bundle includes the
-verified core, seven authored cartridges, checksums, and a [playtest guide](docs/playtest.md).
-The packager refuses a dirty tree or a commit ID other than HEAD.
+For a local milestone handoff, run these commands in a clean Linux x86_64
+checkout. Choose a new output directory for each release build.
+
+```sh
+revision=$(git rev-parse HEAD)
+tools/build-playtest.sh build-playtest
+tools/package-playtest.sh build-playtest "$revision"
+```
+
+The release builder compiles a fresh snapshot of the commit and records the
+source and checksums of the core, diagnostic, and bundled cartridges. The
+packager checks that record before staging and writes the verified source
+commit to `BUILD.txt`. The Linux bundle includes the core, seven authored
+cartridges, checksums, and the [playtest guide](docs/playtest.md). Ordinary
+CMake builds work with local edits. Use the release builder for packaging.
+The local record assumes a trusted builder and is unsigned.
 
 ## Optional libfuturo probe
 
