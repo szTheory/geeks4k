@@ -93,8 +93,8 @@ tools/package-playtest.sh build-playtest "$revision"
 The release builder compiles a fresh snapshot of the commit and records the
 source and checksums of the core, diagnostic, and bundled cartridges. The
 packager checks that record before staging and writes the verified source
-commit to `BUILD.txt`. The Linux bundle includes the core, seven authored
-cartridges, checksums, and the [playtest guide](docs/playtest.md). Ordinary
+commit to `BUILD.txt`. The Linux bundle includes seven authored cartridges,
+the core, checksums, and the [playtest guide](docs/playtest.md). Ordinary
 CMake builds work with local edits. Use the release builder for packaging.
 The local record assumes a trusted builder and is unsigned.
 
