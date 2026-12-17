@@ -1758,6 +1758,161 @@ static void dma_irq_native_test(const char *path)
     printf("ASIC DMA interrupt log verified after %u frames\n", frames);
 }
 
+enum { DMA_IRQ_RASTERS = 0x9140, DMA_IRQ_DMAS = 0x9141 };
+
+/* A one-line frame on which PRI 100 is never reached, so only the list on
+ * channel 0 interrupts, in IM 1. The INT is its third command. */
+static fixture make_dma_irq_slot_cartridge(void)
+{
+    static const uint8_t zeros[64] = {0};
+    static const uint16_t list[] = {0x0800, 0x0800, 0x4030};
+    fixture code = {0};
+    const uint8_t di = 0xf3, halt = 0x76;
+    append(&code, &di, 1);
+    const size_t to_main = append_jump(&code, 0xc3);
+    append(&code, zeros, 0x38 - code.size);
+    const uint8_t handler[] = {
+        0xf5,                          /* PUSH AF */
+        0x3e, 0x70, 0x32, 0x0f, 0x6c,  /* LD (&6C0F),&70 */
+        0x3e, 1, 0x32, DMA_IRQ_COUNT & 255, DMA_IRQ_COUNT >> 8, /* LD (count),1 */
+        0xf1, 0xfb, 0xed, 0x4d         /* POP AF; EI; RETI */
+    };
+    append(&code, handler, sizeof(handler));
+
+    patch_jump(&code, to_main, code.size);
+    const uint8_t stack[] = {0x31, 0x00, 0xbf, 0xed, 0x56}; /* LD SP,&BF00; IM 1 */
+    append(&code, stack, sizeof(stack));
+    store_byte(&code, DMA_IRQ_COUNT, 0);
+    store_words(&code, 0x4000, list, COUNT(list));
+    map_asic(&code);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+    store_byte(&code, 0x6800, 100);
+    out_byte(&code, 0x7f, 0x92); /* Drop a raster raised before PRI was set. */
+    dma_channels_address(&code, 0, 0x4000);
+    store_byte(&code, 0x6c02, 0);
+    /* dma_first_slot depends on this spacing. */
+    store_byte(&code, DMA_MARKER, 1);
+    store_byte(&code, 0x6c0f, 0x01);
+    dma_irq_wait(&code, 1);
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+/* The 52-line raster interrupt and one DMA interrupt started about 40 lines
+ * after a raster, in IM 1. The handler counts each by 6C0Fh D7. */
+static fixture make_dma_irq_counter_cartridge(void)
+{
+    static const uint8_t zeros[64] = {0};
+    static const uint16_t list[] = {0x4030};
+    fixture code = {0};
+    const uint8_t di = 0xf3, ei = 0xfb;
+    append(&code, &di, 1);
+    const size_t to_main = append_jump(&code, 0xc3);
+    append(&code, zeros, 0x38 - code.size);
+    const uint8_t handler[] = {
+        0xf5, 0xe5,                   /* PUSH AF; PUSH HL */
+        0x21, DMA_IRQ_RASTERS & 255, DMA_IRQ_RASTERS >> 8, /* LD HL,rasters */
+        0x3a, 0x0f, 0x6c, 0xe6, 0x80, /* LD A,(&6C0F); AND &80 */
+        0x20, 0x06,                   /* JR NZ,count */
+        0x3e, 0x70, 0x32, 0x0f, 0x6c, /* LD (&6C0F),&70 */
+        0x23,                         /* INC HL, to the DMA count */
+        0x34,                         /* count: INC (HL) */
+        0xe1, 0xf1, 0xfb, 0xed, 0x4d  /* POP HL; POP AF; EI; RETI */
+    };
+    append(&code, handler, sizeof(handler));
+
+    patch_jump(&code, to_main, code.size);
+    const uint8_t stack[] = {0x31, 0x00, 0xbf, 0xed, 0x56}; /* LD SP,&BF00; IM 1 */
+    append(&code, stack, sizeof(stack));
+    store_byte(&code, DMA_IRQ_RASTERS, 0);
+    store_byte(&code, DMA_IRQ_DMAS, 0);
+    store_words(&code, 0x4000, list, COUNT(list));
+    map_asic(&code);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+    crtc_write(&code, 4, 38);
+    crtc_write(&code, 7, 30);
+    crtc_write(&code, 9, 7);
+    crtc_write(&code, 12, 0x30);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    store_byte(&code, 0x6800, 0); /* The 52-line raster interrupt. */
+    dma_channels_address(&code, 0, 0x4000);
+    store_byte(&code, 0x6c02, 0);
+    append(&code, &ei, 1);
+    wait_vsync_edges(&code, 2);
+    ay_wait_loops(&code, 850); /* About 93 lines, from line 240 to line 21. */
+    store_byte(&code, 0x6c0f, 0x01);
+    const uint8_t idle[] = {0x76, 0x18, 0xfd}; /* HALT; JR back */
+    append(&code, idle, sizeof(idle));
+    return wrap_cartridge(&code, 0);
+}
+
+/* The tick of the interrupt for a list INT, from the DMA slot rule. */
+static void dma_irq_slot_test(void)
+{
+    const fixture image = make_dma_irq_slot_cartridge();
+    gx4000 *machine = boot(&image);
+    while (gx4000_diagnostic_ram(machine, DMA_MARKER) != 1) {
+        CHECK(gx4000_diagnostic_ticks(machine) < PAL_FRAME_TICKS);
+        CHECK(gx4000_advance(machine, 1));
+    }
+    /* The INT is the third command, two lines after the first slot. */
+    const uint64_t raised = dma_first_slot(machine, gx4000_diagnostic_ticks(machine)) +
+                            2 * DMA_LINE_TICKS;
+    while (gx4000_diagnostic_fetch(machine).address != 0x38) {
+        CHECK(gx4000_diagnostic_ticks(machine) < raised + DMA_LINE_TICKS);
+        CHECK(gx4000_advance(machine, 1));
+    }
+    /* The Z80 is halted when the slot raises INT on a character edge. The HALT
+     * cycle containing that tick ends 4 ticks later, and the IM 1 acknowledge
+     * takes 20 ticks to the handler's first opcode. Both constants are
+     * assumptions of this core's model, not specification values. */
+    const uint64_t taken = gx4000_diagnostic_fetch(machine).tick;
+    if (taken != raised + 4 + 20) {
+        fprintf(stderr, "DMA IRQ slot: handler at tick %llu, expected %llu\n",
+                (unsigned long long)taken, (unsigned long long)(raised + 24));
+        exit(EXIT_FAILURE);
+    }
+    gx4000_destroy(machine);
+    printf("ASIC DMA interrupt taken at tick %llu\n", (unsigned long long)taken);
+}
+
+/* A DMA acknowledge leaves the 52-line counter alone (D-11). */
+static void dma_irq_counter_test(void)
+{
+    const fixture image = make_dma_irq_counter_cartridge();
+    gx4000 *machine = boot(&image);
+    while (gx4000_diagnostic_ram(machine, DMA_IRQ_DMAS) != 1) {
+        CHECK(gx4000_diagnostic_ticks(machine) < 8 * PAL_FRAME_TICKS);
+        CHECK(gx4000_advance(machine, 1));
+    }
+    const gx4000_raster_irq before = gx4000_diagnostic_irq(machine);
+    const uint64_t since = gx4000_diagnostic_ticks(machine) - before.asserted;
+    /* The counter was at least 32, where a raster acknowledge would change
+     * it, and the next raster is still to come. */
+    CHECK(before.line == 293);
+    CHECK(since >= 32 * 256 && since < 52 * 256);
+    CHECK(gx4000_diagnostic_ram(machine, DMA_IRQ_RASTERS) != 0);
+    while (gx4000_diagnostic_irq(machine).asserted == before.asserted) {
+        CHECK(gx4000_diagnostic_ticks(machine) < before.asserted + 100 * 256);
+        CHECK(gx4000_advance(machine, 1));
+    }
+    const gx4000_raster_irq after = gx4000_diagnostic_irq(machine);
+    if (after.line != 33 || after.asserted - before.asserted != 52 * 256) {
+        fprintf(stderr, "DMA IRQ counter: next raster on line %u after %llu ticks, "
+                        "expected line 33 after %u\n",
+                after.line, (unsigned long long)(after.asserted - before.asserted), 52u * 256);
+        exit(EXIT_FAILURE);
+    }
+    gx4000_destroy(machine);
+    printf("ASIC DMA acknowledge %llu ticks after a raster kept the next one on line 33\n",
+           (unsigned long long)since);
+}
+
 /* Interrupt device cases. One line is one HSYNC and 24 character clocks. A
  * memset device has IVR 00h, so every acknowledge case writes 6805h first. */
 static void dma_irq_line(void)
@@ -2017,6 +2172,11 @@ int main(int argc, char **argv)
     }
     if (argc == 2 && strcmp(argv[1], "dma-irq-state") == 0) {
         dma_irq_state_test();
+        return EXIT_SUCCESS;
+    }
+    if (argc == 2 && strcmp(argv[1], "dma-irq-timing") == 0) {
+        dma_irq_slot_test();
+        dma_irq_counter_test();
         return EXIT_SUCCESS;
     }
     CHECK(argc == 2 && strcmp(argv[1], "dma-state") == 0);
