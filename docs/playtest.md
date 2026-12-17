@@ -84,7 +84,8 @@ and the cartridges.
   register through horizontal, vertical and border settings, two screen splits
   and a briefly narrower screen with taller characters, with red dots jumping
   around a black screen with a blue strip at the left and a small green sprite
-  that stays put. It ends with the offsets and the
+  that stays put. While the screen is narrower, blue also shows as a wide band on
+  the right and a thin one at the bottom. It ends with the offsets and the
   left border strip held. This description comes from the cartridge source and
   headless tests only and has not been observed in RetroArch.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near
