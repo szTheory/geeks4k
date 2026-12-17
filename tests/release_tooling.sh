@@ -150,7 +150,7 @@ expect_reject 'guide affirms interrupt measurement' 'docs/playtest.md does not s
 expect_reject 'README affirms interrupt measurement' 'README.md does not say: None of this DMA interrupt' 'edit README.md "s/None of this$/All of this/"'
 expect_reject 'README affirms soft scroll measurement' 'README.md does not say: None of this was measured' 'edit README.md "s/None of this was measured/All of this was measured/"'
 expect_reject 'README affirms placement measurement' 'README.md does not say: placement was not measured on hardware' 'edit README.md "s/placement was not measured on hardware/placement was measured on hardware/"'
-expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These 0.11.0 files have been run on a Steam Deck." >>docs/playtest.md'
+expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
 expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'
 expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit .github/workflows/public-history.yml "/CFLAGS: -fsanitize/d"'
