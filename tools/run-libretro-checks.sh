@@ -35,6 +35,7 @@ for name in $cartridges; do
         libretro-dma.cpr) "$diagnostic" --dma "$core" "$directory/$name" >&2 ;;
         libretro-dma-list.cpr) "$diagnostic" --dma-list "$core" "$directory/$name" >&2 ;;
         libretro-dma-channels.cpr) "$diagnostic" --dma-channels "$core" "$directory/$name" >&2 ;;
+        libretro-scroll.cpr) "$diagnostic" --scroll "$core" "$directory/$name" >&2 ;;
         libretro-split.cpr) "$diagnostic" --split "$core" "$directory/$name" >&2 ;;
         *)
             printf 'No libretro check is defined for %s\n' "$name" >&2

@@ -3,4 +3,4 @@
 # Order is the archive member order, so it affects the archive digest.
 # The timing cartridge is deliberately absent: it stays in the source checkout.
 # The guide's cartridge bullets and file table must name exactly these files.
-cartridges="libretro-av.cpr libretro-asic.cpr libretro-ay.cpr libretro-dma.cpr libretro-dma-list.cpr libretro-dma-channels.cpr libretro-split.cpr"
+cartridges="libretro-av.cpr libretro-asic.cpr libretro-ay.cpr libretro-dma.cpr libretro-dma-list.cpr libretro-dma-channels.cpr libretro-scroll.cpr libretro-split.cpr"

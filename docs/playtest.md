@@ -12,7 +12,7 @@ not been tried with them.
 1. In Desktop Mode, download the Linux x86_64 playtest archive and its
    `.sha256` file into the same folder. In a terminal in that folder, run
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
-2. Extract the archive into its own folder. To check the core and all seven
+2. Extract the archive into its own folder. To check the core and all eight
    cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
 3. Open RetroArch and find its cores folder in **Settings → Directory →
    Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
@@ -39,6 +39,7 @@ and the cartridges.
 | `libretro-dma.cpr` | Authored cartridge, described below. |
 | `libretro-dma-list.cpr` | Authored cartridge, described below. |
 | `libretro-dma-channels.cpr` | Authored cartridge, described below. |
+| `libretro-scroll.cpr` | Authored cartridge, described below. |
 | `libretro-split.cpr` | Authored cartridge, described below. |
 | `BUILD.txt` | Source commit, target, build tool versions and the geeks4k version. |
 | `LICENSE` | The project license. |
@@ -79,6 +80,12 @@ and the cartridges.
   the others play and restarts it. After the last list stops the output stays
   at a constant level. It is for checking independent control of three
   channels in the headless test.
+- `libretro-scroll.cpr` is silent. In about a second it steps the soft scroll
+  register through horizontal, vertical and border settings and two screen
+  splits, with red dots jumping around a black screen with a blue strip at the
+  left and a small green sprite that stays put. It ends with the offsets and the
+  left border strip held. This description comes from the cartridge source and
+  headless tests only and has not been observed in RetroArch.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near
   the upper left, plus single red dots. After about 0.2 seconds the same shape
   sits toward the right and stays there.
