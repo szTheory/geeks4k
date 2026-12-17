@@ -1660,7 +1660,7 @@ static fixture make_dma_irq_cartridge(void)
     return wrap_cartridge(&code, 0);
 }
 
-enum { DMA_IRQ_FRAME_BYTES = 640 * 200 * 3 };
+enum { DMA_IRQ_FRAME_BYTES = GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT };
 
 static void dma_irq_capture(const gx4000 *machine, uint8_t *log, uint8_t *pixels)
 {
@@ -1668,9 +1668,9 @@ static void dma_irq_capture(const gx4000 *machine, uint8_t *log, uint8_t *pixels
         log[i] = gx4000_diagnostic_ram(machine, (uint16_t)(DMA_IRQ_LOG + i));
     gx4000_frame frame;
     CHECK(gx4000_get_frame(machine, &frame));
-    CHECK(frame.width == 640 && frame.height == 200);
-    for (unsigned y = 0; y < 200; ++y)
-        memcpy(pixels + y * 640 * 3, frame.rgb + y * frame.stride, 640 * 3);
+    CHECK(frame.width == 768 && frame.height == 272);
+    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y)
+        memcpy(pixels + y * GX4000_RGB_STRIDE, frame.rgb + y * frame.stride, GX4000_RGB_STRIDE);
 }
 
 static void dma_irq_expect_log(const uint8_t *log)
@@ -1723,7 +1723,8 @@ static void dma_irq_native_test(const char *path)
     for (unsigned i = 0; i < DMA_IRQ_LOG_ENTRIES; ++i)
         for (unsigned column = 0; column < 2; ++column)
             for (unsigned bit = 0; bit < 8; ++bit)
-                expect_pixel(&frame, 16 * column + bit, 8 * i,
+                /* Canvas = screen + (64, 39). */
+                expect_pixel(&frame, 64 + 16 * column + bit, 39 + 8 * i,
                              (dma_irq_log[i][column] & (0x80 >> bit)) != 0 ? 255 : 0, 0, 0);
 
     /* The same ticks after reset, whole and in two advances. */
