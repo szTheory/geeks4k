@@ -253,10 +253,12 @@ miss it lose that line's step.
 A sound list INT raises a Z80 interrupt for its channel. Bits 6 to 4 of the
 control register at 6C0Fh show the pending channels 0, 1 and 2, and writing 1
 to a bit clears that interrupt. The interrupt vector is bits 7 to 3 of the
-interrupt vector register followed by 0, 2, 4 or 6 for channel 2, channel 1,
+interrupt vector register at 6805h followed by 0, 2, 4 or 6 for channel 2, channel 1,
 channel 0 and the raster interrupt. The raster interrupt is served first, then
 channel 2, 1 and 0. With bit 0 of that register at 0, the acknowledge clears a
-DMA interrupt. Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it writes a 0 there. Addresses 6C00h to 6C0Eh read FFh and do not mirror the control
+DMA interrupt. Bit 0 is 1 at reset,
+so software must clear a DMA interrupt itself unless it writes a 0 there.
+Addresses 6C00h to 6C0Eh read FFh and do not mirror the control
 register. None of this DMA interrupt behaviour was measured on hardware. It
 follows the Arnold V specification 1.4. Clearing only the served source on
 automatic clear is an inference. Keeping a pending interrupt through STOP and

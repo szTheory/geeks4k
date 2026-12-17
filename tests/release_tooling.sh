@@ -141,6 +141,13 @@ for f in docs/playtest.md docs/release-notes.md; do
             "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$phrase/removed/g'"
     done
 done
+for f in docs/playtest.md docs/release-notes.md; do
+    expect_reject "$f affirms soft scroll measurement" "$f does not say the soft scroll behaviour is unmeasured" \
+        "edit $f 's/None of the following soft scroll/All of the following soft scroll/'"
+done
+expect_reject 'guide affirms interrupt measurement' 'docs/playtest.md does not say the DMA interrupt behaviour is unmeasured' 'edit docs/playtest.md "s/None of this DMA interrupt/All of this DMA interrupt/"'
+expect_reject 'README affirms interrupt measurement' 'README.md does not say: None of this DMA interrupt' 'edit README.md "s/None of this$/All of this/"'
+expect_reject 'README affirms soft scroll measurement' 'README.md does not say: None of this was measured' 'edit README.md "s/None of this was measured/All of this was measured/"'
 expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These 0.11.0 files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
 expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'
