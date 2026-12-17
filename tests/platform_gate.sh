@@ -35,7 +35,8 @@ expect() { # pass|refuse, case name
 }
 
 run workflow_dispatch $sha > "$work/runs.json"; jobs success success > "$work/jobs.json"
-expect pass 'both passed'
+expect pass 'all passed'
+jobs success success failure > "$work/jobs.json"; expect refuse 'linux failed'
 jobs success skipped > "$work/jobs.json"; expect refuse 'windows skipped'
 jobs skipped skipped > "$work/jobs.json"; expect refuse 'nothing changed skip'
 jobs failure success > "$work/jobs.json"; expect refuse 'macos failed'
