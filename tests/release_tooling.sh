@@ -142,6 +142,14 @@ expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit 
 expect_reject 'public tree step removed' 'public-history.yml line: run: tests/public_tree_gate.sh' 'edit .github/workflows/public-history.yml "/run: tests\/public_tree_gate/d"'
 expect_reject 'history check removed' 'public-history.yml line: - run: tools/check-public-tree.sh' 'edit .github/workflows/public-history.yml "/run: tools\/check-public-tree/d"'
 
+# ---- core info file ----
+
+expect_reject 'info display name edited' 'src/geeks4k_libretro.info line: display_name = "Amstrad - GX4000 (geeks4k)": found 0, expected 1' 'edit src/geeks4k_libretro.info "/^display_name/s/(geeks4k)/(other)/"'
+expect_reject 'info extension edited' 'src/geeks4k_libretro.info line: supported_extensions = "cpr": found 0, expected 1' 'edit src/geeks4k_libretro.info "/^supported_extensions/s/cpr/bin/"'
+expect_reject 'core library name edited' 'src/libretro.c line: .library_name = "geeks4k",: found 0, expected 1' 'edit src/libretro.c "/\.library_name/s/geeks4k/geeks5k/"'
+expect_reject 'guide table info row removed' 'guide file table differs from the archive members' 'edit docs/playtest.md "/^| \`geeks4k_libretro\.info\`/d"'
+expect_reject 'package stops naming the info file' 'does not name the archive member geeks4k_libretro.info' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/geeks4k_libretro\.info/geeks4k_libretro.nfo/g"'
+
 # ---- runner, stage and package sections ----
 
 # shellcheck source=tools/cartridges.list
@@ -356,7 +364,7 @@ else
         [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
         expected=$(
             {
-                printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name"
+                printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name" geeks4k_libretro.info
                 for name in $cartridges; do printf '%s\n' "$name"; done
             } | sort
         )
@@ -366,6 +374,13 @@ else
         members=$(tar -tf "$bundle" | sort)
         [ "$members" = "$expected" ] || fail "archive members differ from the list:
 $members"
+        if ! tar -xOf "$bundle" SHA256SUMS | grep -q '  geeks4k_libretro\.info$'; then
+            fail 'archive SHA256SUMS does not list the info file'
+        fi
+        if ! tar -xOf "$bundle" geeks4k_libretro.info |
+            cmp -s - "$pkg_root/src/geeks4k_libretro.info"; then
+            fail 'archived info file differs from the source'
+        fi
         case "$members" in
             *timing*) fail 'archive carries the timing cartridge' ;;
         esac

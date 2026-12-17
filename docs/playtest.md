@@ -2,22 +2,25 @@
 
 This bundle is geeks4k version 0.10.0, an experimental libretro core. With the
 core and a cartridge loaded, RetroArch's menu title should read
-`geeks4k (0.10.0)`. Core Information stays empty because the bundle has no core
-info file. It needs Linux x86_64 with GLIBC 2.14 or newer. These files have had
-no Steam Deck run and no RetroArch run on any machine, so the steps below have
-not been tried with them.
+`geeks4k (0.10.0)`. The bundle includes a core info file, and with it installed
+RetroArch names the core `Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64
+with GLIBC 2.14 or newer. These files have had no Steam Deck run and no
+RetroArch run on any machine, so the steps below have not been tried with them.
 
 ## Install on Steam Deck
 
 1. In Desktop Mode, download the Linux x86_64 playtest archive and its
    `.sha256` file into the same folder. In a terminal in that folder, run
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
-2. Extract the archive into its own folder. To check the core and all nine
-   cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
+2. Extract the archive into its own folder. To check the core, the core info
+   file and all nine cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
 3. Open RetroArch and find its cores folder in **Settings → Directory →
    Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
    RetroArch and select the core under **Main Menu → Load Core**. The
-   core may be listed by filename.
+   core may be listed by filename. For the core's name, also copy
+   `geeks4k_libretro.info` into RetroArch's Core Info directory, shown under
+   **Settings → Directory → Core Info**, and restart. If that directory is not
+   writable, skip the file. The core still loads.
 4. In **Main Menu → Load Content**, browse to an extracted `.cpr` file
    and select the current core if prompted. Use a folder RetroArch can read,
    such as Downloads. The bundled cartridges boot without a BIOS file.
@@ -27,12 +30,13 @@ for help locating the cores directory.
 
 ## What is in the archive
 
-The archive holds these files and no others. The checksum file covers the core
-and the cartridges.
+The archive holds these files and no others. The checksum file covers the core,
+the core info file and the cartridges.
 
 | File | What it is |
 | --- | --- |
 | `geeks4k_libretro.so` | The libretro core. |
+| `geeks4k_libretro.info` | Core name and file type for RetroArch. |
 | `libretro-av.cpr` | Authored cartridge, described below. |
 | `libretro-asic.cpr` | Authored cartridge, described below. |
 | `libretro-ay.cpr` | Authored cartridge, described below. |
@@ -46,7 +50,7 @@ and the cartridges.
 | `LICENSE` | The project license. |
 | `NOTICE` | The project notice. |
 | `README.md` | This guide. |
-| `SHA256SUMS` | Checksums of the core and the cartridges. |
+| `SHA256SUMS` | Checksums of the core, the core info file and the cartridges. |
 | `THIRD-PARTY-NOTICES.txt` | Notices for third-party material. |
 
 ## Try the authored cartridges

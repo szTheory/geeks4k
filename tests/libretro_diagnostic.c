@@ -725,6 +725,7 @@ int main(int argc, char **argv)
     struct retro_system_info info;
     core.get_system_info(&info);
     CHECK(info.library_version != NULL && strcmp(info.library_version, GEEKS4K_VERSION) == 0);
+    CHECK(info.library_name != NULL && strcmp(info.library_name, "geeks4k") == 0);
     CHECK(!info.need_fullpath && strcmp(info.valid_extensions, "cpr") == 0);
     struct retro_system_av_info av;
     core.get_system_av_info(&av);

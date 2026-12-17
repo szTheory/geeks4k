@@ -114,6 +114,18 @@ want 'CMake VERSION read' "$(exact_count "$f" 'file(STRINGS "${CMAKE_CURRENT_SOU
 want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSION')" 1
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
 
+# --- Section: core info file -------------------------------------------------
+# The info file repeats what the core reports, so both sides are pinned.
+info=src/geeks4k_libretro.info
+for line in 'display_name = "Amstrad - GX4000 (geeks4k)"' \
+    'supported_extensions = "cpr"' 'corename = "geeks4k"'; do
+    want "$info line: $line" "$(exact_count $info "$line")" 1
+done
+want "$info display_name lines" "$(ere_count $info '^[[:space:]]*display_name')" 1
+for line in '.library_name = "geeks4k",' '.valid_extensions = "cpr",'; do
+    want "src/libretro.c line: $line" "$(exact_count src/libretro.c "$line")" 1
+done
+
 # --- Section: shared helpers for the sections below --------------------------
 # norm FILE: the file's text on one line with blanks squeezed, so wrapping
 # never hides or invents a match.
@@ -174,7 +186,7 @@ if [ "$list_ok" -eq 1 ] && [ -f "$guide" ]; then
     fi
 
     # --- Section: guide file table and the packager's fixed members ---------
-    fixed_members='geeks4k_libretro.so BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt'
+    fixed_members='geeks4k_libretro.so geeks4k_libretro.info BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt'
     want_set=$({ for name in $cartridges $fixed_members; do printf '%s\n' "$name"; done; } | sort | set_line)
     have_set=$(grep '^| `' "$guide" | sed 's/^| `\([^`]*\)`.*/\1/' | sort | set_line)
     if [ "$want_set" != "$have_set" ]; then
