@@ -40,7 +40,7 @@ enum {
     AY_RUN_TICKS = 79872,
     AY_RUN_CAPACITY = 959,
     SCROLL_STAGE = 0x3000,
-    SCROLL_RUNS = 60,
+    SCROLL_RUNS = 76,
     SPLIT_RUNS = 14
 };
 

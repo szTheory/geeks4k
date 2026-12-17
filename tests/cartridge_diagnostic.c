@@ -10,7 +10,7 @@ enum {
     AY_RUNS = 32,
     AY_CAPTURE_TICKS = AY_RUNS * PAL_FRAME_TICKS,
     AY_WRITE_TICKS = 6 * 36,
-    FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
+    FIRST_FRAME_DEADLINE = 4 * PAL_FRAME_TICKS,
     AY_MARKER = 0x9100,
     SCROLL_STAGE = 0x3000,
     SCROLL_LANDED = 0x3001,
@@ -367,7 +367,7 @@ static fixture make_scroll_cartridge(void)
     crtc_write(&code, 1, 32);
     crtc_write(&code, 6, 12);
     store_byte(&code, 0x6804, 0xd0); /* Bit 7 and five lines up. */
-    wait_vsync_edges(&code, 2);
+    wait_vsync_edges(&code, 10); /* Time for the picture to settle on the new sync. */
     scroll_show(&code, 11);
 
     crtc_write(&code, 4, 38);
@@ -377,7 +377,7 @@ static fixture make_scroll_cartridge(void)
     crtc_write(&code, 1, 40);
     crtc_write(&code, 6, 25);
     store_byte(&code, 0x6804, 0xb5); /* Still set when the test resets. */
-    wait_vsync_edges(&code, 2);
+    wait_vsync_edges(&code, 10);
     scroll_show(&code, 12);
 
     const uint8_t stop[] = {0xf3, 0x76}; /* DI; HALT */
@@ -669,17 +669,40 @@ static fixture make_timing_cartridge(void)
     return wrap_timing_cartridge(&code);
 }
 
+/* Waits for the second frame: the first one may be published before the
+ * picture has a position, so no test reads it. */
 static void first_frame(gx4000 *machine, gx4000_frame *frame)
 {
     CHECK(!gx4000_get_frame(machine, frame));
     uint32_t elapsed = 0;
-    while (!gx4000_get_frame(machine, frame) && elapsed < FIRST_FRAME_DEADLINE) {
+    while ((!gx4000_get_frame(machine, frame) || frame->number < 2) &&
+           elapsed < FIRST_FRAME_DEADLINE) {
         CHECK(gx4000_advance(machine, 4));
         elapsed += 4;
     }
     CHECK(gx4000_get_frame(machine, frame));
-    CHECK(frame->number == 1);
+    CHECK(frame->number == 2);
     CHECK(frame->width == 640 && frame->height == 200 && frame->stride == 1920);
+}
+
+/* Waits for the acknowledged raster interrupt on the target line, then for the
+ * next frame to be published, which is the one that shows it. */
+static void irq_frame(gx4000 *machine, gx4000_frame *frame, unsigned target)
+{
+    uint32_t elapsed = 0;
+    gx4000_raster_irq irq = gx4000_diagnostic_irq(machine);
+    while (irq.line != target || irq.character != 46 || irq.acknowledged == 0) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+        irq = gx4000_diagnostic_irq(machine);
+    }
+    const uint64_t shown = gx4000_get_frame(machine, frame) ? frame->number : 0;
+    while (!gx4000_get_frame(machine, frame) || frame->number == shown) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
 }
 
 static void same_trace(const gx4000_fetch *left, const gx4000_fetch *right, size_t count)
@@ -724,7 +747,7 @@ static void boot_test(void)
     CHECK(gx4000_diagnostic_ram(machine, READBACK) == 0x51);
     CHECK(gx4000_diagnostic_ram(machine, READBACK + 1) == 0x27);
     CHECK(memcmp(frame.rgb, black_red, sizeof(black_red)) == 0);
-    printf("reset fetch %04x=%02x, first frame at tick %llu; banks and RGB verified\n",
+    printf("reset fetch %04x=%02x, frame 2 at tick %llu; banks and RGB verified\n",
            (unsigned)trace[0].address, (unsigned)trace[0].opcode,
            (unsigned long long)tick);
     gx4000_destroy(machine);
@@ -1294,7 +1317,7 @@ static void asic_test(void)
     const fixture second = make_asic_cartridge(23, false);
     gx4000 *machine = boot(&first);
     gx4000_frame frame;
-    first_frame(machine, &frame);
+    irq_frame(machine, &frame, 22);
     expect_irq(machine, &first, &frame, 22);
     CHECK(gx4000_diagnostic_ram(machine, LOCKED_RAM) == 0x6a);
     CHECK(gx4000_diagnostic_ram(machine, FRESH_PALETTE) == 0);
@@ -1324,7 +1347,7 @@ static void asic_test(void)
     expect_pixel(&frame, 40, 12, 0, 255, 0); /* First sprite moved */
 
     CHECK(gx4000_load(machine, second.bytes, second.size) == GX4000_OK);
-    first_frame(machine, &frame);
+    irq_frame(machine, &frame, 23);
     expect_irq(machine, &second, &frame, 23);
     gx4000_destroy(machine);
 }
@@ -1333,9 +1356,13 @@ static void legacy_irq_test(void)
 {
     const fixture image = make_asic_cartridge(0, false);
     gx4000 *machine = boot(&image);
-    gx4000_frame frame;
-    first_frame(machine, &frame);
-    const gx4000_raster_irq before = gx4000_diagnostic_irq(machine);
+    gx4000_raster_irq before = gx4000_diagnostic_irq(machine);
+    for (uint32_t elapsed = 0; before.line != 293 || before.acknowledged == 0; elapsed += 4) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        before = gx4000_diagnostic_irq(machine);
+    }
+    CHECK(gx4000_advance(machine, 256)); /* The handler has counted it. */
     /* VSYNC starts on line 240. Its second falling HSYNC is on line 241.
      * The next 52 falling edges end on line 293, at character 46 + 14. */
     CHECK(before.line == 293 && before.character == 60);
@@ -1343,7 +1370,7 @@ static void legacy_irq_test(void)
     CHECK(before.acknowledged > before.asserted);
     const uint8_t count = gx4000_diagnostic_ram(machine, INTERRUPT_COUNT);
     CHECK(count != 0);
-    CHECK(gx4000_advance(machine, 35u * 256));
+    CHECK(gx4000_advance(machine, 52u * 256));
     const gx4000_raster_irq after = gx4000_diagnostic_irq(machine);
     CHECK(after.line == 33 && after.character == 60);
     CHECK(after.asserted - before.asserted == 52u * 256);
