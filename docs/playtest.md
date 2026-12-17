@@ -232,6 +232,8 @@ exact build.
 - The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
 - A screen blanked after the first picture now shows border colour.
 - Native frames are now 768x272 with a stride of 2304.
+- A started VSYNC pulse is now counted to its width, so programs that read
+  VSYNC or use the raster interrupt can behave differently.
 
 ## Limits
 
@@ -254,6 +256,8 @@ exact build.
 Picture placement follows documents and emulator source, and placement was not
 measured on hardware. Not modelled: R8 display skew, blanking, interlace,
 monitor roll and sync loss, and half-character HSYNC shifts.
+VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
+hardware.
 
 The experimental build covers part of the stock console: a nominal PAL
 raster, a 768x272 picture with border, AY tones with noise and volume
