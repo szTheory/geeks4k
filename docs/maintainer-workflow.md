@@ -27,10 +27,11 @@ publishing the original content or log.
 ## CI and releases
 
 Pull requests run on Linux only. Branch protection should require the single
-check named `required`. The `Platforms` workflow builds and tests on macOS and
-Windows weekly when `main` has changed, and on request. The libretro tests need
+check named `required`. The `Platforms` workflow builds and tests on Linux, macOS
+and Windows weekly when `main` has changed, and on request. The libretro tests need
 a POSIX host, so Windows runs the machine tests and builds the core.
 
 Publish with `tools/publish-release.sh <tag> <notes file> <asset>...`. It
-refuses unless both platform jobs passed for the tagged commit, so start that
+refuses unless the Linux, macOS and Windows
+jobs passed for the tagged commit, so start that
 run first with `gh workflow run platforms.yml --ref <tag>`.

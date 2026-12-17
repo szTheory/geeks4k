@@ -46,4 +46,4 @@ jobs success success > "$work/jobs.json"
 run pull_request $sha > "$work/runs.json"; expect refuse 'pull request run'
 run schedule ffffffffffffffffffffffffffffffffffffffff > "$work/runs.json"; expect refuse 'other commit'
 echo '{"workflow_runs":[]}' > "$work/runs.json"; expect refuse 'no runs'
-echo 'platform gate: 8 cases passed'
+echo 'platform gate: 9 cases passed'
