@@ -24,9 +24,12 @@
         }                                                                    \
     } while (0)
 
+/* Standard sync (R2=46, R7=30, 312 lines) gives canvas = screen + (64, 39),
+ * from x = 16 x (c + 50 - 46) for CRTC column c below 46 and
+ * y = L - 240 + 312 - 33 for CRTC line L. */
 enum {
-    WIDTH = 640,
-    HEIGHT = 200,
+    WIDTH = 768,
+    HEIGHT = 272,
     MAX_FIXTURE = 32768,
     TIMING_RUNS = 56,
     TIMING_IDLE_RUNS = 8,
@@ -438,23 +441,23 @@ static void boot_test(const retro_core *core, const char *path)
     CHECK(load_file(core, path));
     CHECK(host.descriptors_set);
     CHECK(run(core, 1) == 958);
-    CHECK(host.pixels[0] == 0 && host.pixels[1] == 0);
+    CHECK(host.pixels[39 * WIDTH + 64] == 0 && host.pixels[39 * WIDTH + 65] == 0);
     CHECK(run(core, 3) + 958 == (size_t)(4ULL * 79872 * 48000 / 4000000));
-    CHECK(host.pixels[0] == UINT32_C(0xff0000) && host.pixels[1] == 0);
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000) && host.pixels[39 * WIDTH + 65] == 0);
     CHECK(host.changes >= 69 && host.changes <= 80);
     CHECK(!core->load_game(&malformed));
     run(core, 1);
-    CHECK(host.pixels[0] == UINT32_C(0xff0000));
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000));
     host.accept_format = false;
     CHECK(!load_file(core, path));
     run(core, 1);
-    CHECK(host.pixels[0] == UINT32_C(0xff0000));
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000));
     host.accept_format = true;
 
     core->reset();
-    CHECK(run(core, 1) == 958 && host.pixels[0] == 0);
+    CHECK(run(core, 1) == 958 && host.pixels[39 * WIDTH + 64] == 0);
     run(core, 2);
-    CHECK(host.pixels[0] == UINT32_C(0xff0000));
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000));
     core->unload_game();
     expect_idle(core);
     core->unload_game();
@@ -480,23 +483,23 @@ static void test_controls(const retro_core *core, const char *path)
     const uint32_t red = UINT32_C(0xff0000);
     CHECK(load_file(core, path));
     run(core, 3);
-    CHECK(host.pixels[12 * WIDTH + 24] == green);
-    CHECK(host.pixels[12 * WIDTH + 40] != green);
+    CHECK(host.pixels[51 * WIDTH + 88] == green);
+    CHECK(host.pixels[51 * WIDTH + 104] != green);
     host.buttons[0] = UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_LEFT;
     run(core, 2);
-    CHECK(host.pixels[12 * WIDTH + 24] == UINT32_C(0x0000ff));
-    CHECK(host.pixels[12 * WIDTH + 40] == green);
+    CHECK(host.pixels[51 * WIDTH + 88] == UINT32_C(0x0000ff));
+    CHECK(host.pixels[51 * WIDTH + 104] == green);
     for (size_t which = 0; which < sizeof(marker_port) / sizeof(*marker_port); ++which) {
         host.buttons[0] = host.buttons[1] = 0;
         host.buttons[marker_port[which]] = UINT32_C(1) << marker_id[which];
         run(core, 2);
         for (size_t marker = 0; marker < sizeof(marker_port) / sizeof(*marker_port); ++marker)
-            CHECK(host.pixels[16 * WIDTH + 80 + 16 * marker] == (which == marker ? green : red));
+            CHECK(host.pixels[55 * WIDTH + 144 + 16 * marker] == (which == marker ? green : red));
     }
     core->set_controller_port_device(0, RETRO_DEVICE_NONE);
     run(core, 2);
     CHECK(host.queried[0] == 0 && host.queried[1] != 0);
-    CHECK(host.pixels[16 * WIDTH + 144] == red);
+    CHECK(host.pixels[55 * WIDTH + 208] == red);
     core->deinit();
     expect_idle(core);
     core->init();
@@ -730,6 +733,8 @@ int main(int argc, char **argv)
     struct retro_system_av_info av;
     core.get_system_av_info(&av);
     CHECK(av.geometry.base_width == WIDTH && av.geometry.base_height == HEIGHT);
+    CHECK(av.geometry.max_width == WIDTH && av.geometry.max_height == HEIGHT);
+    CHECK(av.geometry.aspect_ratio == 177.0f / 136.0f);
     CHECK(av.timing.fps == 4000000.0 / 79872 && av.timing.sample_rate == 48000.0);
     host.accept_format = true;
     core.set_environment(environment);

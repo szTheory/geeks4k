@@ -682,7 +682,7 @@ static void first_frame(gx4000 *machine, gx4000_frame *frame)
     }
     CHECK(gx4000_get_frame(machine, frame));
     CHECK(frame->number == 2);
-    CHECK(frame->width == 640 && frame->height == 200 && frame->stride == 1920);
+    CHECK(frame->width == 768 && frame->height == 272 && frame->stride == 2304);
 }
 
 /* Waits for the acknowledged raster interrupt on the target line, then for the
@@ -718,7 +718,7 @@ static void boot_test(void)
 {
     static const uint8_t red_black[] = {255, 0, 0, 0, 0, 0};
     static const uint8_t black_red[] = {0, 0, 0, 255, 0, 0};
-    static uint8_t frame_copy[640 * 200 * 3];
+    static uint8_t frame_copy[GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT];
     gx4000_fetch trace[GX4000_TRACE_LENGTH], repeat[GX4000_TRACE_LENGTH];
     fixture image = make_cartridge(0xb5, 0x80);
 
@@ -730,7 +730,7 @@ static void boot_test(void)
     CHECK(trace[1].tick == 8 && trace[1].address == 1 && trace[1].opcode == 0x01);
     CHECK(gx4000_diagnostic_ram(machine, READBACK) == 0x51);
     CHECK(gx4000_diagnostic_ram(machine, READBACK + 1) == 0xb5);
-    CHECK(memcmp(frame.rgb, red_black, sizeof(red_black)) == 0);
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, red_black, sizeof(red_black)) == 0);
     memcpy(frame_copy, frame.rgb, sizeof(frame_copy));
     const uint64_t tick = gx4000_diagnostic_ticks(machine);
 
@@ -746,7 +746,7 @@ static void boot_test(void)
     first_frame(machine, &frame);
     CHECK(gx4000_diagnostic_ram(machine, READBACK) == 0x51);
     CHECK(gx4000_diagnostic_ram(machine, READBACK + 1) == 0x27);
-    CHECK(memcmp(frame.rgb, black_red, sizeof(black_red)) == 0);
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, black_red, sizeof(black_red)) == 0);
     printf("reset fetch %04x=%02x, frame 2 at tick %llu; banks and RGB verified\n",
            (unsigned)trace[0].address, (unsigned)trace[0].opcode,
            (unsigned long long)tick);
