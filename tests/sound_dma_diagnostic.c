@@ -2023,6 +2023,17 @@ static void dma_irq_state_test(void)
     gx4000_asic_write(&dma_device, 0x6c0f, 0x07);
     dma_irq_status("write the enables", 0x47);
 
+    /* Disabling a channel that is still running keeps its interrupt. */
+    {
+        static const uint16_t raise[] = {0x4010};
+        static const dma_list list[3] = {LIST(raise), LIST(raise), LIST(raise)};
+        dma_multi_start(list, zero, 7);
+        dma_irq_line();
+        dma_irq_status("three INTs while enabled", 0x77);
+        gx4000_asic_write(&dma_device, 0x6c0f, 0x00);
+        dma_irq_status("disabled channels stay pending", 0x70);
+    }
+
     /* Write 1 clears that bit only, and again changes nothing. */
     dma_irq_pending(0x70, 0x00);
     dma_irq_status("three INTs", 0x70);
