@@ -216,6 +216,15 @@ static void position_test(void)
     t.r1 = 20;
     t.r6 = 10;
     expect_picture(t, (rectangle){64, 384, 39, 119});
+
+    /* x counts from the HSYNC start, so the width in R3 bits 0-3 does not move
+     * the picture: 4 characters, and 0 for a width of 16. */
+    static const uint8_t widths[] = {0x84, 0x80};
+    for (unsigned i = 0; i < 2; ++i) {
+        t = standard;
+        t.r3 = widths[i];
+        expect_picture(t, (rectangle){64, 704, 39, 239});
+    }
 }
 
 static void clip_test(void)
