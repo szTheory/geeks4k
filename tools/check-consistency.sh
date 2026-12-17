@@ -114,6 +114,18 @@ want 'CMake VERSION read' "$(exact_count "$f" 'file(STRINGS "${CMAKE_CURRENT_SOU
 want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSION')" 1
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
 
+# --- Section: core info file -------------------------------------------------
+# The info file repeats what the core reports, so both sides are pinned.
+info=src/geeks4k_libretro.info
+for line in 'display_name = "Amstrad - GX4000 (geeks4k)"' \
+    'supported_extensions = "cpr"' 'corename = "geeks4k"'; do
+    want "$info line: $line" "$(exact_count $info "$line")" 1
+done
+want "$info display_name lines" "$(ere_count $info '^[[:space:]]*display_name')" 1
+for line in '.library_name = "geeks4k",' '.valid_extensions = "cpr",'; do
+    want "src/libretro.c line: $line" "$(exact_count src/libretro.c "$line")" 1
+done
+
 # --- Section: shared helpers for the sections below --------------------------
 # norm FILE: the file's text on one line with blanks squeezed, so wrapping
 # never hides or invents a match.
@@ -174,7 +186,7 @@ if [ "$list_ok" -eq 1 ] && [ -f "$guide" ]; then
     fi
 
     # --- Section: guide file table and the packager's fixed members ---------
-    fixed_members='geeks4k_libretro.so BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt'
+    fixed_members='geeks4k_libretro.so geeks4k_libretro.info BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt'
     want_set=$({ for name in $cartridges $fixed_members; do printf '%s\n' "$name"; done; } | sort | set_line)
     have_set=$(grep '^| `' "$guide" | sed 's/^| `\([^`]*\)`.*/\1/' | sort | set_line)
     if [ "$want_set" != "$have_set" ]; then
@@ -199,6 +211,9 @@ if [ "$list_ok" -eq 1 ] && [ -f "$guide" ]; then
             fail "guide does not say: all $word cartridges"
         norm README.md | grep -qF -- "$word authored cartridges" ||
             fail "README.md does not say: $word authored cartridges"
+        # The release notes start a sentence with the count, so ignore case.
+        norm docs/release-notes.md | grep -qiF -- "$word authored cartridges" ||
+            fail "docs/release-notes.md does not say: $word authored cartridges"
     fi
 
     # --- Section: scripts use the list and the runner -----------------------
@@ -220,7 +235,7 @@ fi
 
 # --- Section: documents and unmeasured claims --------------------------------
 notes=docs/release-notes.md
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|no Steam Deck run|no RetroArch run|ASIC relock'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -236,6 +251,12 @@ for phrase in $phrases; do
     IFS='|'
 done
 IFS=$oldifs
+# The phrase above would still match with the negation deleted.
+for f in "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    norm "$f" | grep -Eq 'None of (this|the following) DMA interrupt behaviour was measured' ||
+        fail "$f does not say the DMA interrupt behaviour is unmeasured"
+done
 if [ -f "$notes" ] && [ -n "$version" ]; then
     found=$(norm "$notes" | grep -Eo 'This is geeks4k version [0-9]+\.[0-9]+\.[0-9]+' || true)
     if [ -z "$found" ]; then
@@ -244,6 +265,41 @@ if [ -f "$notes" ] && [ -n "$version" ]; then
         fail "$notes version statement disagrees with VERSION ($version)"
     fi
 fi
+# section FILE HEADING: the text under that heading, up to the next one.
+section() {
+    awk -v want="## $2" '/^## / { on = ($0 == want); next } on' "$1" 2>/dev/null |
+        tr '\n' ' ' | tr -s ' '
+}
+
+# What this release adds. Replace these names when the next release is prepared.
+for name in 6C0Fh geeks4k_libretro.info; do
+    section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
+        fail "$guide change list lacks: $name"
+    section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||
+        fail "$notes change list lacks: $name"
+done
+
+# Wordings that would claim more than the recorded evidence. The negated
+# sentences the documents carry do not match them.
+overclaim='(have|has) been (run|tested|verified) on (a |the )?Steam Deck'
+overclaim="$overclaim|(was|were) (run|tested|verified) on (a |the )?Steam Deck"
+overclaim="$overclaim|commercial (game|cartridge)s? (runs?|plays?|works?|loads?)"
+overclaim="$overclaim|commercial compatibility (is |was |has been )?(verified|confirmed)"
+overclaim="$overclaim|pacing (is|was|has been) (verified|confirmed|measured)"
+for f in "$guide" "$notes" README.md; do
+    if [ -f "$f" ] && norm "$f" | grep -Eiq -- "$overclaim"; then
+        fail "$f claims more than was observed"
+    fi
+done
+
+# --- Section: hosted checks --------------------------------------------------
+f=.github/workflows/public-history.yml
+for line in '- run: tools/check-public-tree.sh --history HEAD' \
+    'CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=all -g' \
+    'run: tests/platform_gate.sh' 'run: tests/public_tree_gate.sh'; do
+    want "$f line: $line" "$(exact_count $f "$line")" 1
+done
+
 for f in "$guide" README.md; do
     if [ -f "$f" ] && norm "$f" | grep -qF -- "$stale"; then
         fail "$f places a cartridge outside the playtest bundle"

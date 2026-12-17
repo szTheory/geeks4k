@@ -25,16 +25,21 @@ install(TARGETS geeks4k_libretro LIBRARY DESTINATION lib RUNTIME DESTINATION lib
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(cartridge_diagnostic tests/cartridge_diagnostic.c)
+    add_executable(cartridge_diagnostic tests/cartridge_diagnostic.c tests/fixture.c)
     target_link_libraries(cartridge_diagnostic PRIVATE geeks4k_machine)
     target_include_directories(cartridge_diagnostic PRIVATE src)
+    add_executable(sound_dma_diagnostic tests/sound_dma_diagnostic.c tests/fixture.c)
+    target_link_libraries(sound_dma_diagnostic PRIVATE geeks4k_machine)
+    target_include_directories(sound_dma_diagnostic PRIVATE src)
     add_test(NAME gx4000_boot COMMAND cartridge_diagnostic boot)
     add_test(NAME gx4000_wait COMMAND cartridge_diagnostic wait)
     add_test(NAME gx4000_cpr_refusal COMMAND cartridge_diagnostic refusal)
     add_test(NAME gx4000_av COMMAND cartridge_diagnostic av)
     add_test(NAME gx4000_asic COMMAND cartridge_diagnostic asic)
     add_test(NAME gx4000_legacy_irq COMMAND cartridge_diagnostic legacy-irq)
-    add_test(NAME gx4000_dma_state COMMAND cartridge_diagnostic dma-state)
+    add_test(NAME gx4000_dma_state COMMAND sound_dma_diagnostic dma-state)
+    add_test(NAME gx4000_dma_irq_state COMMAND sound_dma_diagnostic dma-irq-state)
+    add_test(NAME gx4000_dma_irq_timing COMMAND sound_dma_diagnostic dma-irq-timing)
     add_test(NAME gx4000_rom_select COMMAND cartridge_diagnostic rom-select)
     if(UNIX)
         set(libretro_av_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-av.cpr")
@@ -46,26 +51,28 @@ if(BUILD_TESTING)
         set(libretro_dma_list_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-dma-list.cpr")
         set(libretro_dma_channels_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-dma-channels.cpr")
         set(libretro_scroll_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-scroll.cpr")
+        set(libretro_dma_irq_fixture "${CMAKE_CURRENT_BINARY_DIR}/libretro-dma-irq.cpr")
         add_custom_command(
             OUTPUT "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}"
                 "${libretro_ay_fixture}" "${libretro_dma_fixture}" "${libretro_split_fixture}"
                 "${libretro_dma_list_fixture}" "${libretro_dma_channels_fixture}"
-                "${libretro_scroll_fixture}"
+                "${libretro_scroll_fixture}" "${libretro_dma_irq_fixture}"
             COMMAND cartridge_diagnostic emit-av "${libretro_av_fixture}"
             COMMAND cartridge_diagnostic emit-asic "${libretro_asic_fixture}"
             COMMAND cartridge_diagnostic emit-timing "${libretro_timing_fixture}"
             COMMAND cartridge_diagnostic emit-ay "${libretro_ay_fixture}"
-            COMMAND cartridge_diagnostic emit-dma "${libretro_dma_fixture}"
+            COMMAND sound_dma_diagnostic emit-dma "${libretro_dma_fixture}"
             COMMAND cartridge_diagnostic emit-split "${libretro_split_fixture}"
-            COMMAND cartridge_diagnostic emit-dma-list "${libretro_dma_list_fixture}"
-            COMMAND cartridge_diagnostic emit-dma-channels "${libretro_dma_channels_fixture}"
+            COMMAND sound_dma_diagnostic emit-dma-list "${libretro_dma_list_fixture}"
+            COMMAND sound_dma_diagnostic emit-dma-channels "${libretro_dma_channels_fixture}"
             COMMAND cartridge_diagnostic emit-scroll "${libretro_scroll_fixture}"
-            DEPENDS cartridge_diagnostic VERBATIM)
+            COMMAND sound_dma_diagnostic emit-dma-irq "${libretro_dma_irq_fixture}"
+            DEPENDS cartridge_diagnostic sound_dma_diagnostic VERBATIM)
         add_custom_target(libretro_fixtures DEPENDS
             "${libretro_av_fixture}" "${libretro_asic_fixture}" "${libretro_timing_fixture}"
             "${libretro_ay_fixture}" "${libretro_dma_fixture}" "${libretro_split_fixture}"
             "${libretro_dma_list_fixture}" "${libretro_dma_channels_fixture}"
-            "${libretro_scroll_fixture}")
+            "${libretro_scroll_fixture}" "${libretro_dma_irq_fixture}")
         add_executable(libretro_diagnostic tests/libretro_diagnostic.c)
         target_include_directories(libretro_diagnostic PRIVATE src)
         target_compile_definitions(libretro_diagnostic PRIVATE GEEKS4K_VERSION=\"${GEEKS4K_VERSION}\")
@@ -74,17 +81,21 @@ if(BUILD_TESTING)
         add_test(NAME gx4000_ay COMMAND cartridge_diagnostic ay "${libretro_ay_fixture}")
         add_test(NAME gx4000_libretro_ay COMMAND libretro_diagnostic --ay
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_ay_fixture}")
-        add_test(NAME gx4000_dma COMMAND cartridge_diagnostic dma "${libretro_dma_fixture}")
+        add_test(NAME gx4000_dma COMMAND sound_dma_diagnostic dma "${libretro_dma_fixture}")
         add_test(NAME gx4000_libretro_dma COMMAND libretro_diagnostic --dma
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_dma_fixture}")
-        add_test(NAME gx4000_dma_list COMMAND cartridge_diagnostic dma-list
+        add_test(NAME gx4000_dma_list COMMAND sound_dma_diagnostic dma-list
             "${libretro_dma_list_fixture}")
         add_test(NAME gx4000_libretro_dma_list COMMAND libretro_diagnostic --dma-list
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_dma_list_fixture}")
-        add_test(NAME gx4000_dma_channels COMMAND cartridge_diagnostic dma-channels
+        add_test(NAME gx4000_dma_channels COMMAND sound_dma_diagnostic dma-channels
             "${libretro_dma_channels_fixture}")
         add_test(NAME gx4000_libretro_dma_channels COMMAND libretro_diagnostic --dma-channels
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_dma_channels_fixture}")
+        add_test(NAME gx4000_dma_irq COMMAND sound_dma_diagnostic dma-irq
+            "${libretro_dma_irq_fixture}")
+        add_test(NAME gx4000_libretro_dma_irq COMMAND libretro_diagnostic --dma-irq
+            "$<TARGET_FILE:geeks4k_libretro>" "${libretro_dma_irq_fixture}")
         add_test(NAME gx4000_screen_split COMMAND cartridge_diagnostic split "${libretro_split_fixture}")
         add_test(NAME gx4000_libretro_screen_split COMMAND libretro_diagnostic --split
             "$<TARGET_FILE:geeks4k_libretro>" "${libretro_split_fixture}")
@@ -119,6 +130,7 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(geeks4k_libretro PRIVATE -Wall -Wextra)
     if(BUILD_TESTING)
         target_compile_options(cartridge_diagnostic PRIVATE -Wall -Wextra)
+        target_compile_options(sound_dma_diagnostic PRIVATE -Wall -Wextra)
     endif()
     if(TARGET libretro_diagnostic)
         target_compile_options(libretro_diagnostic PRIVATE -Wall -Wextra)

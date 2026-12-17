@@ -2,6 +2,7 @@
 #include "geeks4k/gx4000.h"
 #include "diagnostic.h"
 #include "third_party/libretro.h"
+#include "dma_irq_log.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -638,6 +639,29 @@ static void test_scroll(const retro_core *core, const char *path)
     test_screen_split(core, path, SCROLL_RUNS);
 }
 
+/* Literal host pixels of the interrupt log, then every pixel against native. */
+static void test_dma_irq(const retro_core *core, const char *path)
+{
+    uint8_t content[MAX_FIXTURE];
+    const size_t size = read_fixture(path, content);
+    gx4000 *native = gx4000_create();
+    CHECK(native != NULL && gx4000_load(native, content, size) == GX4000_OK);
+    CHECK(load_file(core, path));
+    for (unsigned interval = 1; interval <= DMA_IRQ_RUNS; ++interval) {
+        run(core, 1);
+        CHECK(gx4000_advance(native, 64u * 312 * 4));
+    }
+    CHECK(gx4000_diagnostic_ram(native, DMA_IRQ_DONE) == DMA_IRQ_DONE_VALUE);
+    for (unsigned i = 0; i < DMA_IRQ_LOG_ENTRIES; ++i)
+        for (unsigned column = 0; column < 2; ++column)
+            for (unsigned bit = 0; bit < 8; ++bit)
+                expect_host_pixel(i, 16 * column + bit, 8 * i,
+                                  (dma_irq_log[i][column] & (0x80 >> bit)) != 0 ? 0xff0000 : 0);
+    core->unload_game();
+    gx4000_destroy(native);
+    test_screen_split(core, path, DMA_IRQ_RUNS);
+}
+
 int main(int argc, char **argv)
 {
     const bool is_timing = argc == 5 && strcmp(argv[1], "--timing") == 0;
@@ -647,11 +671,13 @@ int main(int argc, char **argv)
     const bool is_dma_channels = argc == 4 && strcmp(argv[1], "--dma-channels") == 0;
     const bool is_split = argc == 4 && strcmp(argv[1], "--split") == 0;
     const bool is_scroll = argc == 4 && strcmp(argv[1], "--scroll") == 0;
+    const bool is_dma_irq = argc == 4 && strcmp(argv[1], "--dma-irq") == 0;
     CHECK(is_timing || argc == 4);
     const char *mode = is_timing ? argv[2] : NULL;
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
-    if (is_ay || is_dma || is_dma_list || is_dma_channels || is_split || is_scroll)
+    if (is_ay || is_dma || is_dma_list || is_dma_channels || is_split || is_scroll ||
+        is_dma_irq)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -699,6 +725,7 @@ int main(int argc, char **argv)
     struct retro_system_info info;
     core.get_system_info(&info);
     CHECK(info.library_version != NULL && strcmp(info.library_version, GEEKS4K_VERSION) == 0);
+    CHECK(info.library_name != NULL && strcmp(info.library_name, "geeks4k") == 0);
     CHECK(!info.need_fullpath && strcmp(info.valid_extensions, "cpr") == 0);
     struct retro_system_av_info av;
     core.get_system_av_info(&av);
@@ -723,6 +750,10 @@ int main(int argc, char **argv)
         test_screen_split(&core, argv[3], SPLIT_RUNS);
         core.deinit();
         puts("authored ASIC screen split frames match native output through libretro");
+    } else if (is_dma_irq) {
+        test_dma_irq(&core, argv[3]);
+        core.deinit();
+        puts("authored ASIC DMA interrupt log verified through libretro");
     } else if (is_scroll) {
         test_scroll(&core, argv[3]);
         core.deinit();

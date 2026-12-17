@@ -1,23 +1,32 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.10.0, an experimental libretro core. With the
-core and a cartridge loaded, RetroArch's menu title should read
-`geeks4k (0.10.0)`. Core Information stays empty because the bundle has no core
-info file. It needs Linux x86_64 with GLIBC 2.14 or newer. These files have had
-no Steam Deck run and no RetroArch run on any machine, so the steps below have
-not been tried with them.
+This bundle is geeks4k version 0.11.0, an experimental libretro core. With the
+core and a cartridge loaded, the bottom left of RetroArch's menu should show
+`geeks4k (0.11.0)` after RetroArch's own version. The bundle includes a core
+info file, and with it installed RetroArch names the core
+`Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64 with GLIBC 2.14 or newer.
+
+Published 0.10.0 loaded and unloaded two of its authored cartridges in
+RetroArch on a Steam Deck. These 0.11.0 files have not been run on a Steam
+Deck. Before handoff they are loaded in RetroArch 1.22.2 on a virtual display,
+which shows nothing about speed, sound output or controllers. The Steam Deck
+steps below have not been tried with these files.
 
 ## Install on Steam Deck
 
 1. In Desktop Mode, download the Linux x86_64 playtest archive and its
    `.sha256` file into the same folder. In a terminal in that folder, run
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
-2. Extract the archive into its own folder. To check the core and all eight
-   cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
-3. Open RetroArch and find its cores folder in **Settings → Directory →
-   Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
-   RetroArch and select the core under **Main Menu → Load Core**. The
-   core may be listed by filename.
+2. Extract the archive into its own folder. To check the core, the core info
+   file and all nine cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
+3. Open RetroArch and note its cores folder in **Settings → Directory →
+   Cores** and its core info folder in **Settings → Directory → Core Info**.
+   Close RetroArch. Copy `geeks4k_libretro.so` into the cores folder and
+   `geeks4k_libretro.info` into the core info folder. If the core info folder
+   holds a `core_info.cache` file, delete it, or RetroArch may keep showing the
+   core by filename. If the core info folder is not writable, skip both of
+   those; the core still loads. Start RetroArch and select the core under
+   **Main Menu → Load Core**.
 4. In **Main Menu → Load Content**, browse to an extracted `.cpr` file
    and select the current core if prompted. Use a folder RetroArch can read,
    such as Downloads. The bundled cartridges boot without a BIOS file.
@@ -27,25 +36,27 @@ for help locating the cores directory.
 
 ## What is in the archive
 
-The archive holds these files and no others. The checksum file covers the core
-and the cartridges.
+The archive holds these files and no others. The checksum file covers the core,
+the core info file and the cartridges.
 
 | File | What it is |
 | --- | --- |
 | `geeks4k_libretro.so` | The libretro core. |
+| `geeks4k_libretro.info` | Core name and file type for RetroArch. |
 | `libretro-av.cpr` | Authored cartridge, described below. |
 | `libretro-asic.cpr` | Authored cartridge, described below. |
 | `libretro-ay.cpr` | Authored cartridge, described below. |
 | `libretro-dma.cpr` | Authored cartridge, described below. |
 | `libretro-dma-list.cpr` | Authored cartridge, described below. |
 | `libretro-dma-channels.cpr` | Authored cartridge, described below. |
+| `libretro-dma-irq.cpr` | Authored cartridge, described below. |
 | `libretro-scroll.cpr` | Authored cartridge, described below. |
 | `libretro-split.cpr` | Authored cartridge, described below. |
 | `BUILD.txt` | Source commit, target, build tool versions and the geeks4k version. |
 | `LICENSE` | The project license. |
 | `NOTICE` | The project notice. |
 | `README.md` | This guide. |
-| `SHA256SUMS` | Checksums of the core and the cartridges. |
+| `SHA256SUMS` | Checksums of the core, the core info file and the cartridges. |
 | `THIRD-PARTY-NOTICES.txt` | Notices for third-party material. |
 
 ## Try the authored cartridges
@@ -80,6 +91,17 @@ and the cartridges.
   the others play and restarts it. After the last list stops the output stays
   at a constant level. It is for checking independent control of three
   channels in the headless test.
+- `libretro-dma-irq.cpr` is silent. It takes sound list interrupts on all
+  three channels and draws 23 character rows of red dot patterns in two narrow
+  columns at the upper left. Some rows are written by interrupt handlers and
+  others by the main program at checkpoints, and each row records which of them
+  wrote it and what the control register read. Rows are 8 lines tall and touch
+  each other, so identical neighbouring rows look like one block, and the right
+  column has gaps where the register read zero. It passes if the left column
+  reaches from the top of the picture to a little above the bottom edge and
+  stays, with no input needed. A black screen, or columns that stop well short,
+  is a failure. This shows that the run finished. The headless test checks the
+  individual records.
 - `libretro-scroll.cpr` is silent. In about a second it steps the soft scroll
   register through horizontal, vertical and border settings, two screen splits
   and a briefly narrower screen with taller characters, with red dots jumping
@@ -87,14 +109,16 @@ and the cartridges.
   that stays put. While the screen is narrower, blue also shows as a wide band on
   the right and a thin one at the bottom. It ends with the offsets and the
   left border strip held. This description comes from the cartridge source and
-  headless tests only and has not been observed in RetroArch.
+  headless tests, and with these files nobody has checked it by eye on a
+  physical display.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near
   the upper left, plus single red dots. After about 0.2 seconds the same shape
   sits toward the right and stays there.
 
 Restart starts a cartridge again, so the AY and DMA start sounds should play
-again. None of these sound descriptions has been observed in RetroArch. They
-come from the cartridge sources and the headless tests.
+again. These sound descriptions come from the cartridge sources and the
+headless tests. With these files nobody has checked them by eye or ear on a
+physical display or speakers.
 
 ## Measure an authored timing run
 
@@ -141,7 +165,7 @@ cartridge path below to control which image both hosts load.
 
 Use the [direct RetroArch CLI route](https://docs.libretro.com/guides/cli-intro/)
 or load the core and content explicitly from the menu. Confirm that the active
-core is geeks4k in the menu title or the verbose log, and record the core
+core is geeks4k in the menu footer or the verbose log, and record the core
 version, installed core SHA-256, and RetroArch version. Disable fast-forward,
 rewind, and run-ahead, and record the video driver, refresh rate, VSync, and
 audio sync settings. Use the same machine and display for both emulators where
@@ -199,9 +223,11 @@ exact build.
 
 ## Changes since the previous playtest bundle
 
-- The soft scroll register at 6804h now shifts the playfield and widens the left
-  border.
-- The scroll cartridge is in the bundle.
+- A sound list INT now interrupts the Z80 for its channel, with pending bits and
+  clearing at 6C0Fh.
+- The sound DMA interrupt cartridge is in the bundle.
+- The bundle now includes `geeks4k_libretro.info`, so RetroArch can show the
+  core's name. The file also declares the `cpr` extension.
 
 ## Limits
 
@@ -224,20 +250,31 @@ Rewriting a channel address keeps that channel's pause and loop state. What
 happens when the CPU disables a channel in the middle of a line is unobserved.
 A line too short for every active channel's slot is not modelled: the channels that
 miss it lose that line's step.
-Bits 4 to 6 of the control register at 6C0Fh read zero because DMA interrupts
-are not modelled, and addresses 6C00h to 6C0Eh read FFh and do not mirror the
-control register. There is no arbitration with the CPU and no cycle stealing.
-Upper ROM select 7 reads cartridge page 1, as an unmodified GX4000 does
-according to the corrected revision of the specification. The original
-specification and a 6128 Plus use page 3 for select 7. Two documentation pages
-and one other model-specific source agree on that split, no raw hardware dump
-was seen, and the GX4000 case rests on documentation and not on a measurement.
-The wait timings are Amstrad CPC values and applying them to
-the GX4000 is an inference. Where memory and I/O accesses land within a stretched cycle is
-unverified. The release check uses the bundled cartridges in a headless Linux
-libretro frontend and supports no claim of commercial compatibility. Steam
-Deck RetroArch play, exact hardware timing, DMA interrupts and save states
-remain open.
+A sound list INT raises a Z80 interrupt for its channel. Bits 6 to 4 of the
+control register at 6C0Fh show the pending channels 0, 1 and 2, and writing 1
+to a bit clears that interrupt. The interrupt vector is bits 7 to 3 of the
+interrupt vector register followed by 0, 2, 4 or 6 for channel 2, channel 1,
+channel 0 and the raster interrupt. The raster interrupt is served first, then
+channel 2, 1 and 0. With bit 0 of that register at 0, the acknowledge clears a
+DMA interrupt. Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it writes a 0 there. Addresses 6C00h to 6C0Eh read FFh and do not mirror the control
+register. None of this DMA interrupt behaviour was measured on hardware. It
+follows the Arnold V specification 1.4. Clearing only the served source on
+automatic clear is an inference. Keeping a pending interrupt through STOP and
+channel disable, and changing nothing on an ASIC relock, are both this
+project's choice. The time from the list slot to the CPU is unmeasured. A
+reported Plus hardware fault in the raster vector is not modelled. There is no
+arbitration with the CPU and no cycle stealing. Upper ROM select 7 reads
+cartridge page 1, as an unmodified GX4000 does according to the corrected
+revision of the specification. The original specification and a 6128 Plus use
+page 3 for select 7. Two documentation pages and one other model-specific
+source agree on that split, no raw hardware dump was seen, and the GX4000 case
+rests on documentation and not on a measurement. The wait timings are Amstrad
+CPC values and applying them to the GX4000 is an inference. Where memory and
+I/O accesses land within a stretched cycle is unverified. The release check
+uses the bundled cartridges in a headless Linux libretro frontend and supports
+no claim of commercial compatibility. Commercial game timing, physical display
+and audio pacing on a Steam Deck, exact hardware timing and save states remain
+open.
 
 None of the following soft scroll behaviour was measured on hardware. Write
 timing is an inference from emulator behaviour: bits 0 to 3 are latched once per

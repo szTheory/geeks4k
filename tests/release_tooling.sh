@@ -36,7 +36,7 @@ fresh_copy() {
     cases=$((cases + 1))
     copy=$work/case$cases
     mkdir "$copy"
-    for item in VERSION CMakeLists.txt README.md tools docs src tests include; do
+    for item in VERSION CMakeLists.txt README.md .github tools docs src tests include; do
         cp -R "$source_root/$item" "$copy/$item"
     done
 }
@@ -91,7 +91,7 @@ expect_reject 'VERSION changed alone' "guide statement disagrees with VERSION ($
 expect_reject 'VERSION malformed' 'VERSION must be three dot-separated numbers' 'echo 0.9 >VERSION'
 expect_reject 'VERSION removed' 'VERSION is missing' 'rm VERSION'
 expect_reject 'guide statement changed alone' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version/geeks4k version $next/"'
-expect_reject 'guide menu title changed alone' "guide statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/geeks4k ($version)/geeks4k ($next)/"'
+expect_reject 'guide menu footer changed alone' "guide statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/geeks4k ($version)/geeks4k ($next)/"'
 expect_reject 'core plain literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version\",/"'
 expect_reject 'test plain literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"$version\")/"'
 expect_reject 'cmake definitions deleted' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions.*GEEKS4K_VERSION/d"'
@@ -108,8 +108,9 @@ expect_reject 'guide table NOTICE row removed' 'guide file table differs from th
 expect_reject 'list loses its last name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/ libretro-split\.cpr\"/\"/"'
 expect_reject 'list emptied' 'tools/cartridges.list names no cartridges' 'edit tools/cartridges.list "s/^cartridges=\".*\"\$/cartridges=\"\"/"'
 expect_reject 'list gains a name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/^\(cartridges=\".*\)\"\$/\1 libretro-extra.cpr\"/"'
-expect_reject 'guide count word stale' 'guide does not say: all eight cartridges' 'edit docs/playtest.md "s/all eight/all five/"'
-expect_reject 'README count word stale' 'README.md does not say: eight authored cartridges' 'edit README.md "s/eight authored cartridges/five authored cartridges/"'
+expect_reject 'guide count word stale' 'guide does not say: all nine cartridges' 'edit docs/playtest.md "s/all nine/all five/"'
+expect_reject 'README count word stale' 'README.md does not say: nine authored cartridges' 'edit README.md "s/nine authored cartridges/five authored cartridges/"'
+expect_reject 'release notes count word stale' 'docs/release-notes.md does not say: nine authored cartridges' 'edit docs/release-notes.md "s/Nine authored cartridges/Five authored cartridges/"'
 expect_reject 'stage hard-codes a cartridge path' 'tools/stage-libretro.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/stage-libretro.sh'
 expect_reject 'package hard-codes a cartridge path' 'tools/package-playtest.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/package-playtest.sh'
 expect_reject 'package stops naming a fixed member' 'does not name the archive member THIRD-PARTY-NOTICES.txt' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/THIRD-PARTY-NOTICES\.txt/THIRD-PARTY-NOTICES.TXT/g"'
@@ -125,6 +126,35 @@ expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a 
 expect_reject 'stage stops using the runner' 'tools/stage-libretro.sh does not use run-libretro-checks' 'edit tools/stage-libretro.sh "s/run-libretro-checks/run-other-checks/g"'
 expect_reject 'package stops using the list' 'tools/package-playtest.sh does not use cartridges.list' 'edit tools/package-playtest.sh "s/cartridges\.list/cartridges.lst/g"'
 expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'does not name the archive member NOTICE' 'edit tools/package-playtest.sh "s/\([^A-Za-z0-9._-]\)NOTICE\([^A-Za-z0-9._-]\)/\1\2/g"'
+
+for f in docs/playtest.md docs/release-notes.md; do
+    for phrase in 'soft scroll behaviour was measured' 'low three raster bits' \
+        'unresolved between emulators' '6C0Fh' 'have not been run on a Steam Deck' \
+        'loaded and unloaded two of its authored cartridges' \
+        'DMA interrupt behaviour was measured'; do
+        # Join wrapped lines first, so the phrase is removed wherever it breaks.
+        case $phrase in
+            6C0Fh) want="$f change list lacks: $phrase" ;;
+            *) want="$f lacks the phrase: $phrase" ;;
+        esac
+        expect_reject "$f loses $phrase" "$want" \
+            "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$phrase/removed/g'"
+    done
+done
+expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These 0.11.0 files have been run on a Steam Deck." >>docs/playtest.md'
+expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
+expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'
+expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit .github/workflows/public-history.yml "/CFLAGS: -fsanitize/d"'
+expect_reject 'public tree step removed' 'public-history.yml line: run: tests/public_tree_gate.sh' 'edit .github/workflows/public-history.yml "/run: tests\/public_tree_gate/d"'
+expect_reject 'history check removed' 'public-history.yml line: - run: tools/check-public-tree.sh' 'edit .github/workflows/public-history.yml "/run: tools\/check-public-tree/d"'
+
+# ---- core info file ----
+
+expect_reject 'info display name edited' 'src/geeks4k_libretro.info line: display_name = "Amstrad - GX4000 (geeks4k)": found 0, expected 1' 'edit src/geeks4k_libretro.info "/^display_name/s/(geeks4k)/(other)/"'
+expect_reject 'info extension edited' 'src/geeks4k_libretro.info line: supported_extensions = "cpr": found 0, expected 1' 'edit src/geeks4k_libretro.info "/^supported_extensions/s/cpr/bin/"'
+expect_reject 'core library name edited' 'src/libretro.c line: .library_name = "geeks4k",: found 0, expected 1' 'edit src/libretro.c "/\.library_name/s/geeks4k/geeks5k/"'
+expect_reject 'guide table info row removed' 'guide file table differs from the archive members' 'edit docs/playtest.md "/^| \`geeks4k_libretro\.info\`/d"'
+expect_reject 'package stops naming the info file' 'does not name the archive member geeks4k_libretro.info' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/geeks4k_libretro\.info/geeks4k_libretro.nfo/g"'
 
 # ---- runner, stage and package sections ----
 
@@ -200,7 +230,7 @@ fixture_dir() {
 # (a) the runner on the real build directory.
 if out=$("$source_root/tools/run-libretro-checks.sh" "$build_dir/libretro_diagnostic" \
         "$build_dir/$core_name" "$build_dir" 2>&1 >/dev/null) &&
-   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 8 cartridges$'; then
+   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 9 cartridges$'; then
     :
 else
     fail 'runner did not pass on the real build directory'
@@ -226,7 +256,7 @@ mkdir "$extra_tree"
 cp -R "$source_root/tools" "$extra_tree/tools"
 edit "$extra_tree/tools/cartridges.list" 's/^\(cartridges=".*\)"$/\1 libretro-extra.cpr"/'
 extra_names=$(. "$extra_tree/tools/cartridges.list"; set -- $cartridges; printf '%s last=%s' "$#" "$(eval "printf '%s' \"\${$#}\"")")
-[ "$extra_names" = '9 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
+[ "$extra_names" = '10 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
 fixture_dir "$work/runner-extra"
 printf 'dummy\n' >"$work/runner-extra/libretro-extra.cpr"
 status=0
@@ -340,7 +370,7 @@ else
         [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
         expected=$(
             {
-                printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name"
+                printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name" geeks4k_libretro.info
                 for name in $cartridges; do printf '%s\n' "$name"; done
             } | sort
         )
@@ -350,6 +380,13 @@ else
         members=$(tar -tf "$bundle" | sort)
         [ "$members" = "$expected" ] || fail "archive members differ from the list:
 $members"
+        if ! tar -xOf "$bundle" SHA256SUMS | grep -q '  geeks4k_libretro\.info$'; then
+            fail 'archive SHA256SUMS does not list the info file'
+        fi
+        if ! tar -xOf "$bundle" geeks4k_libretro.info |
+            cmp -s - "$pkg_root/src/geeks4k_libretro.info"; then
+            fail 'archived info file differs from the source'
+        fi
         case "$members" in
             *timing*) fail 'archive carries the timing cartridge' ;;
         esac

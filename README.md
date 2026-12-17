@@ -24,7 +24,9 @@ three channels together and covers start, stop, restart, status and the slot
 order, and a direct device test covers their per-channel state and boundary
 cases. A fourth authored cartridge selects upper ROM values through port DFxx
 and pins the page that the C000h window reads. The second and third
-cartridges ship in the playtest bundle. The fourth stays in the source tree. The AY and all three sound DMA
+cartridges ship in the playtest bundle. The fourth stays in the source tree. An authored
+cartridge and device tests cover sound list interrupts, and that cartridge
+ships in the playtest bundle. The AY and all three sound DMA
 cartridges compare native PCM with both libretro stereo callback paths. The
 tests compare equivalent amounts of guest work across different call
 boundaries and check that rejected CPR loads preserve the running machine. The
@@ -48,10 +50,22 @@ and loop state while a channel is disabled is this project's choice, with no
 hardware evidence. Rewriting a channel address keeps that channel's pause and
 loop state. What happens when the CPU disables a channel in the middle of a
 line is unobserved. A line too short for every active channel's slot is not
-modelled: the channels that miss it lose that line's step. Bits 4 to 6 of the control register at 6C0Fh read zero
-because DMA interrupts are not modelled, and addresses 6C00h to 6C0Eh read FFh
-and do not mirror the control register. There is no arbitration with the CPU and
-no cycle stealing.
+modelled: the channels that miss it lose that line's step. A sound list INT
+raises a Z80 interrupt for its channel. Bits 6 to 4 of the control register at
+6C0Fh show the pending channels 0, 1 and 2, and writing 1 to a bit clears that
+interrupt. The interrupt vector is bits 7 to 3 of the interrupt vector register
+followed by 0, 2, 4 or 6 for channel 2, channel 1, channel 0 and the raster
+interrupt. The raster interrupt is served first, then channel 2, 1 and 0. With
+bit 0 of that register at 0, the acknowledge clears a DMA interrupt.
+Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it writes a 0 there. Addresses
+6C00h to 6C0Eh read FFh and do not mirror the control register. None of this
+DMA interrupt behaviour was measured on hardware. It follows the Arnold V
+specification 1.4. Clearing only the served source on automatic clear is an
+inference. Keeping a pending interrupt through STOP and channel disable, and
+changing nothing on an ASIC relock, are both this project's choice. The time
+from the list slot to the CPU is unmeasured. A reported Plus hardware fault in
+the raster vector is not modelled. There is no arbitration with the CPU and no
+cycle stealing.
 
 The soft scroll register at 6804h works on the playfield. Bits 0 to 3 shift it
 right and bits 4 to 6 move it up. Bit 7 extends the border over the first 16
@@ -109,10 +123,11 @@ tools/package-playtest.sh build-playtest "$revision"
 The release builder compiles a fresh snapshot of the commit and records the
 source and checksums of the core, diagnostic, and bundled cartridges. The
 packager checks that record before staging and writes the verified source
-commit to `BUILD.txt`. The Linux bundle includes eight authored cartridges,
-the core, checksums, and the [playtest guide](docs/playtest.md). Ordinary
+commit to `BUILD.txt`. The Linux bundle includes nine authored cartridges,
+the core, its core info file, checksums, and the [playtest guide](docs/playtest.md). Ordinary
 CMake builds work with local edits. Use the release builder for packaging.
-The local record assumes a trusted builder and is unsigned.
+The local record assumes a trusted builder and is unsigned. Published builds are
+on the [Releases page](https://github.com/szTheory/geeks4k/releases).
 
 ## Optional libfuturo probe
 

@@ -1,6 +1,6 @@
 # geeks4k release notes
 
-This is geeks4k version 0.10.0. It is a repository document and is not part of
+This is geeks4k version 0.11.0. It is a repository document and is not part of
 the playtest archive.
 
 ## What this release is
@@ -10,13 +10,15 @@ cartridges only.
 
 ## What changed since the previous prerelease
 
-- The soft scroll register at 6804h now shifts the playfield and widens the
-  left border.
-- The scroll cartridge joins the bundle.
+- A sound list INT now interrupts the Z80 for its channel, with pending bits
+  and clearing at 6C0Fh.
+- The sound DMA interrupt cartridge joins the bundle.
+- The bundle now includes `geeks4k_libretro.info`, so RetroArch can show the
+  core's name. The file also declares the `cpr` extension.
 
 ## What the bundle contains
 
-Eight authored cartridges, the core, checksums and notices. The playtest guide
+Nine authored cartridges, the core, its core info file, checksums and notices. The playtest guide
 lists each file and says what each cartridge shows, so that list is kept in
 one place.
 
@@ -31,6 +33,17 @@ one place.
   according to the corrected revision of the specification. The original
   specification and a 6128 Plus use page 3 for select 7. The GX4000 case rests
   on documentation and not on a measurement.
+
+None of the following DMA interrupt behaviour was measured on hardware.
+
+- The sound list interrupts follow the Arnold V specification 1.4.
+- Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it
+  writes a 0 there.
+- Clearing only the served source on automatic clear is an inference.
+- Keeping a pending interrupt through STOP and channel disable, and changing
+  nothing on an ASIC relock, are this project's choices.
+- The time from the list slot to the CPU is unmeasured.
+- A reported Plus hardware fault in the raster vector is not modelled.
 
 None of the following soft scroll behaviour was measured on hardware.
 
@@ -53,6 +66,11 @@ None of the following soft scroll behaviour was measured on hardware.
 
 ## Evidence
 
-These files have had no Steam Deck run and no RetroArch run on any machine.
+Published 0.10.0 loaded and unloaded two of its authored cartridges in
+RetroArch on a Steam Deck. These 0.11.0 files have not been run on a Steam
+Deck. Before handoff they are loaded in RetroArch 1.22.2 on a virtual display,
+which shows nothing about speed, sound output or controllers.
+
 The release check uses the bundled cartridges in a headless Linux libretro
-frontend. No commercial compatibility is claimed.
+frontend. Commercial game timing and physical pacing remain open. No commercial
+compatibility is claimed.

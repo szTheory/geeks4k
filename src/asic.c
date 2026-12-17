@@ -41,7 +41,8 @@ uint8_t gx4000_asic_read(const gx4000_asic *asic, uint16_t address)
         return (uint8_t)(color >> ((address & 1) * 8));
     }
     if (address == 0x6c0f)
-        return (asic->raster_acknowledged ? 0x80 : 0) | (asic->dma_enabled & 7);
+        return (asic->raster_acknowledged ? 0x80 : 0) | asic->dma_irq |
+               (asic->dma_enabled & 7);
     return 0xff;
 }
 
@@ -96,6 +97,7 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
          * set restarts nothing. */
         const uint8_t turned_off = asic->dma_enabled & (uint8_t)~value & 7;
         asic->dma_enabled = value & 7;
+        asic->dma_irq &= (uint8_t)~(value & 0x70); /* Write 1 to clear. */
         asic->dma_pending &= asic->dma_enabled;
         if (asic->dma_pending == 0)
             asic->dma_delay = 0;
@@ -103,6 +105,25 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
             if ((turned_off >> number & 1) != 0)
                 asic->dma[number].prescaler_written = false;
     }
+}
+
+uint8_t gx4000_asic_acknowledge(gx4000_asic *asic, bool *raster)
+{
+    const uint8_t base = asic->ivr & 0xf8;
+    *raster = asic->raster_pending || asic->dma_irq == 0;
+    asic->raster_acknowledged = *raster;
+    if (*raster) {
+        asic->raster_pending = false;
+        return base | 6;
+    }
+    /* Channel 2, then 1, then 0: the lowest pending bit, 10h, 20h or 40h,
+     * whose vector low bits are 0, 2 and 4. */
+    const uint8_t source = asic->dma_irq & (uint8_t)-asic->dma_irq;
+    /* IVR bit 0 clear drops only the source served, which is an inference. A
+     * raster vector fault reported for Plus hardware is not modelled. */
+    if ((asic->ivr & 1) == 0)
+        asic->dma_irq &= (uint8_t)~source;
+    return base | (source >> 4 & 6);
 }
 
 void gx4000_asic_dma_hsync(gx4000_asic *asic)
@@ -170,7 +191,10 @@ bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load
             channel->loop_address = channel->address;
         }
         break;
-    case 4: /* Control bits combine; INT is ignored. */
+    case 4: /* Control bits combine. */
+        /* The INT pin follows on the next CPU tick, which is unmeasured. */
+        if ((command & 0x0010) != 0)
+            asic->dma_irq |= (uint8_t)(0x40 >> number);
         if ((command & 0x0001) != 0 && channel->loops != 0) {
             --channel->loops;
             channel->address = channel->loop_address;

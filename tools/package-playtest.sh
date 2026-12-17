@@ -77,6 +77,7 @@ stage=$(dirname "$core")
 work=$(mktemp -d "$stage/.playtest.XXXXXX")
 
 cp "$core" "$work/"
+cp "$root/src/geeks4k_libretro.info" "$work/"
 for name in $cartridges; do
     cp "$snapshot/$name" "$work/"
 done
@@ -92,16 +93,16 @@ cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD-PARTY-NOTICES.txt" "$work/"
     cd "$work"
     # The list holds project-owned names without spaces or glob characters.
     # shellcheck disable=SC2086
-    sha256sum geeks4k_libretro.so $cartridges > SHA256SUMS
+    sha256sum geeks4k_libretro.so geeks4k_libretro.info $cartridges > SHA256SUMS
     # shellcheck disable=SC2086
     tar --format=ustar --owner=0 --group=0 --numeric-owner --mtime=@0 --mode=0644 \
         -cf playtest.tar BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt \
-        geeks4k_libretro.so $cartridges
+        geeks4k_libretro.so geeks4k_libretro.info $cartridges
 )
 expected=$(
     {
         printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt \
-            geeks4k_libretro.so
+            geeks4k_libretro.so geeks4k_libretro.info
         for name in $cartridges; do
             printf '%s\n' "$name"
         done
