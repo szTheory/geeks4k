@@ -53,6 +53,20 @@ because DMA interrupts are not modelled, and addresses 6C00h to 6C0Eh read FFh
 and do not mirror the control register. There is no arbitration with the CPU and
 no cycle stealing.
 
+The soft scroll register at 6804h works on the playfield. Bits 0 to 3 shift it
+right and bits 4 to 6 move it up. Bit 7 extends the border over the first 16
+pixels and covers sprites. Both sides of a screen split take the offsets,
+sprites do not move, and reset clears the register. None of this was measured
+on hardware. The Arnold V specification 1.4 describes the fields and the border
+priority. The write timing is an inference from emulator behaviour: bits 0 to 3
+are latched once per scan line, bits 4 to 6 act from the next character, and
+bit 7 is sampled at the start of each line, so a write to it during a line
+shows from the next line. Four emulators, read as source and not run, agree on
+the vertical carry with eight-line characters, and other character heights are
+an inference. The specification says the shifted-in pixels hold random data,
+and this core draws border ink there. How the vertical offset meets a split in
+the middle of a character row is unresolved between emulators.
+
 Upper ROM select 7 reads cartridge page 1, as an unmodified GX4000 does
 according to the corrected revision of the specification. The original
 specification and a 6128 Plus use page 3 for select 7. Two documentation pages

@@ -14,10 +14,13 @@ cartridges only.
 - Three sound DMA channels run in slot order 0, 1, 2, each with its own list
   and control.
 - The dma-list and dma-channels cartridges are now in the bundle.
+- The soft scroll register at 6804h now shifts the playfield and widens the left
+  border, and the scroll cartridge joins the bundle. This came after the
+  published 0.9.0 prerelease, which does not have it.
 
 ## What the bundle contains
 
-Seven authored cartridges, the core, checksums and notices. The playtest guide
+Eight authored cartridges, the core, checksums and notices. The playtest guide
 lists each file and says what each cartridge shows, so that list is kept in
 one place.
 
@@ -32,6 +35,10 @@ one place.
   according to the corrected revision of the specification. The original
   specification and a 6128 Plus use page 3 for select 7. The GX4000 case rests
   on documentation and not on a measurement.
+- Soft scroll leaves the pixels shifted in at the left edge as border ink. This
+  is an inference; the specification says they hold random data.
+- How the vertical soft scroll offset meets a split in the middle of a
+  character row is unresolved between emulators.
 
 ## Evidence
 

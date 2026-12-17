@@ -201,6 +201,9 @@ exact build.
 - Three sound DMA channels run in slot order 0, 1, 2, each with its own list
   and control.
 - The dma-list and dma-channels cartridges are now in the bundle.
+- The soft scroll register at 6804h now shifts the playfield and widens the left
+  border, and the scroll cartridge is in the bundle. The published 0.9.0
+  prerelease does not have this.
 
 ## Limits
 
@@ -235,5 +238,9 @@ The wait timings are Amstrad CPC values and applying them to
 the GX4000 is an inference. Where memory and I/O accesses land within a stretched cycle is
 unverified. The release check uses the bundled cartridges in a headless Linux
 libretro frontend and supports no claim of commercial compatibility. Steam
-Deck RetroArch play, exact hardware timing, ASIC soft scroll, DMA interrupts
-and save states remain open.
+Deck RetroArch play, exact hardware timing, DMA interrupts and save states
+remain open. Soft scroll was not measured on hardware: its write timing, the
+vertical carry with character heights other than eight lines and the border ink
+in the shifted-in pixels are inferences, the last where the specification says
+random data. How the vertical offset meets a split in the middle of a character
+row is unresolved between emulators.
