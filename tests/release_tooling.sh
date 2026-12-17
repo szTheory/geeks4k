@@ -128,16 +128,21 @@ expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'does not
 
 for f in docs/playtest.md docs/release-notes.md; do
     for phrase in 'soft scroll behaviour was measured' 'low three raster bits' \
-        'unresolved between emulators' '6804h'; do
+        'unresolved between emulators' '6C0Fh' 'have not been run on a Steam Deck' \
+        'loaded and unloaded two of its authored cartridges' \
+        'DMA interrupt behaviour was measured'; do
         # Join wrapped lines first, so the phrase is removed wherever it breaks.
         case $phrase in
-            6804h) want="$f change list lacks: $phrase" ;;
+            6C0Fh) want="$f change list lacks: $phrase" ;;
             *) want="$f lacks the phrase: $phrase" ;;
         esac
         expect_reject "$f loses $phrase" "$want" \
             "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$phrase/removed/g'"
     done
 done
+expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These 0.11.0 files have been run on a Steam Deck." >>docs/playtest.md'
+expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
+expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'
 expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit .github/workflows/public-history.yml "/CFLAGS: -fsanitize/d"'
 expect_reject 'public tree step removed' 'public-history.yml line: run: tests/public_tree_gate.sh' 'edit .github/workflows/public-history.yml "/run: tests\/public_tree_gate/d"'
 expect_reject 'history check removed' 'public-history.yml line: - run: tools/check-public-tree.sh' 'edit .github/workflows/public-history.yml "/run: tools\/check-public-tree/d"'

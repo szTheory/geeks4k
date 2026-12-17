@@ -232,7 +232,7 @@ fi
 
 # --- Section: documents and unmeasured claims --------------------------------
 notes=docs/release-notes.md
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|no Steam Deck run|no RetroArch run|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -263,11 +263,24 @@ section() {
 }
 
 # What this release adds. Replace these names when the next release is prepared.
-for name in 6804h 'scroll cartridge'; do
+for name in 6C0Fh geeks4k_libretro.info; do
     section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
         fail "$guide change list lacks: $name"
     section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||
         fail "$notes change list lacks: $name"
+done
+
+# Wordings that would claim more than the recorded evidence. The negated
+# sentences the documents carry do not match them.
+overclaim='(have|has) been (run|tested|verified) on (a |the )?Steam Deck'
+overclaim="$overclaim|(was|were) (run|tested|verified) on (a |the )?Steam Deck"
+overclaim="$overclaim|commercial (game|cartridge)s? (runs?|plays?|works?|loads?)"
+overclaim="$overclaim|commercial compatibility (is |was |has been )?(verified|confirmed)"
+overclaim="$overclaim|pacing (is|was|has been) (verified|confirmed|measured)"
+for f in "$guide" "$notes" README.md; do
+    if [ -f "$f" ] && norm "$f" | grep -Eiq -- "$overclaim"; then
+        fail "$f claims more than was observed"
+    fi
 done
 
 # --- Section: hosted checks --------------------------------------------------

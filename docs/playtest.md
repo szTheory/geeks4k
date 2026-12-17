@@ -1,11 +1,16 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.10.0, an experimental libretro core. With the
+This bundle is geeks4k version 0.11.0, an experimental libretro core. With the
 core and a cartridge loaded, RetroArch's menu title should read
-`geeks4k (0.10.0)`. The bundle includes a core info file, and with it installed
+`geeks4k (0.11.0)`. The bundle includes a core info file, and with it installed
 RetroArch names the core `Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64
-with GLIBC 2.14 or newer. These files have had no Steam Deck run and no
-RetroArch run on any machine, so the steps below have not been tried with them.
+with GLIBC 2.14 or newer.
+
+Published 0.10.0 loaded and unloaded two of its authored cartridges in
+RetroArch on a Steam Deck. These 0.11.0 files have not been run on a Steam
+Deck. Before handoff they are loaded in RetroArch 1.22.2 on a virtual display,
+which shows nothing about speed, sound output or controllers. The Steam Deck
+steps below have not been tried with these files.
 
 ## Install on Steam Deck
 
@@ -96,14 +101,16 @@ the core info file and the cartridges.
   that stays put. While the screen is narrower, blue also shows as a wide band on
   the right and a thin one at the bottom. It ends with the offsets and the
   left border strip held. This description comes from the cartridge source and
-  headless tests only and has not been observed in RetroArch.
+  headless tests, and with these files nobody has checked it by eye on a
+  physical display.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near
   the upper left, plus single red dots. After about 0.2 seconds the same shape
   sits toward the right and stays there.
 
 Restart starts a cartridge again, so the AY and DMA start sounds should play
-again. None of these sound descriptions has been observed in RetroArch. They
-come from the cartridge sources and the headless tests.
+again. These sound descriptions come from the cartridge sources and the
+headless tests. With these files nobody has checked them by eye or ear on a
+physical display or speakers.
 
 ## Measure an authored timing run
 
@@ -208,9 +215,11 @@ exact build.
 
 ## Changes since the previous playtest bundle
 
-- The soft scroll register at 6804h now shifts the playfield and widens the left
-  border.
-- The scroll cartridge is in the bundle.
+- A sound list INT now interrupts the Z80 for its channel, with pending bits and
+  clearing at 6C0Fh.
+- The sound DMA interrupt cartridge is in the bundle.
+- The bundle now includes `geeks4k_libretro.info`, so RetroArch can show the
+  core's name. The file also declares the `cpr` extension.
 
 ## Limits
 
@@ -255,8 +264,9 @@ rests on documentation and not on a measurement. The wait timings are Amstrad
 CPC values and applying them to the GX4000 is an inference. Where memory and
 I/O accesses land within a stretched cycle is unverified. The release check
 uses the bundled cartridges in a headless Linux libretro frontend and supports
-no claim of commercial compatibility. Steam Deck RetroArch play, exact hardware
-timing and save states remain open.
+no claim of commercial compatibility. Commercial game timing, physical display
+and audio pacing on a Steam Deck, exact hardware timing and save states remain
+open.
 
 None of the following soft scroll behaviour was measured on hardware. Write
 timing is an inference from emulator behaviour: bits 0 to 3 are latched once per
