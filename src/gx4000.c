@@ -57,6 +57,8 @@ typedef struct {
     unsigned select;
     unsigned column;
     unsigned line;
+    bool vsync;           /* A VSYNC pulse is in progress. */
+    unsigned vsync_count; /* Its line starts so far, modulo 16. */
     unsigned hsync_remaining;
     unsigned start;
     unsigned start_row;
@@ -157,6 +159,8 @@ bool gx4000_reset(gx4000 *machine)
     hw->psg.noise_lfsr = 1;
     hw->psg.envelope_step = 15;
     hw->pins = z80_init(&hw->cpu);
+    /* R7 is 0, so a pulse is in progress on line 0. */
+    hw->crtc.vsync = true;
     /* A level already high at reset is not a rising edge. */
     hw->crtc.vsync_lines = MONITOR_VSYNC_STUCK;
     return true;
@@ -268,14 +272,6 @@ static void ppi_write(gx4000_hardware *hw, unsigned reg, uint8_t value)
     ppi_drive_psg(hw);
 }
 
-static bool vsync_level(const gx4000_crtc *crtc)
-{
-    const unsigned vsync_line = (crtc->reg[7] & 127) * ((crtc->reg[9] & 31) + 1);
-    const unsigned width = crtc->reg[3] >> 4;
-    return crtc->line >= vsync_line &&
-           crtc->line - vsync_line < (width == 0 ? 16 : width);
-}
-
 static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
 {
     const gx4000_ppi *ppi = &hw->ppi;
@@ -283,7 +279,7 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
     if (reg == 2)
         return ppi->c;
     if (reg == 1)
-        return (ppi->control & 2) != 0 ? (vsync_level(&hw->crtc) ? 0xff : 0xfe) : 0xff;
+        return (ppi->control & 2) != 0 ? (hw->crtc.vsync ? 0xff : 0xfe) : 0xff;
     if (reg == 0) {
         if ((ppi->control & 0x10) == 0)
             return ppi->a;
@@ -476,11 +472,30 @@ static void retrace(gx4000_hardware *hw, unsigned row)
     memset(crtc->pixels[crtc->front ^ 1u], 0, FRAME_BYTES);
 }
 
+/* Called as each CRTC line starts. The VSYNC pulse follows ACCC 1.11 sections
+ * 14.2, 16.3 and 16.4.4 for CRTC types 3 and 4: it starts as line R7 * (R9 + 1)
+ * starts; R7 and R9 writes and the CRTC frame wrap then leave it alone; it ends
+ * when a 4-bit count of its lines matches R3 bits 4-7, read live, so 0 means 16
+ * and a width already passed wraps the count. This is documented CRTC
+ * behaviour, not measured on hardware by this project. */
+static void clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
+{
+    if (crtc->vsync) {
+        crtc->vsync_count = (crtc->vsync_count + 1) & 15;
+        if (crtc->vsync_count == crtc->reg[3] >> 4)
+            crtc->vsync = false;
+    }
+    if (!crtc->vsync && crtc->line == (crtc->reg[7] & 127) * character_height) {
+        crtc->vsync = true;
+        crtc->vsync_count = 0;
+    }
+}
+
 /* Called as each CRTC line starts. */
 static void clock_vsync_line(gx4000_hardware *hw)
 {
     gx4000_crtc *crtc = &hw->crtc;
-    if (!vsync_level(crtc)) {
+    if (!crtc->vsync) {
         crtc->vsync_lines = 0;
         return;
     }
@@ -533,6 +548,7 @@ static void clock_crtc(gx4000_hardware *hw)
         }
         if (crtc->line == (crtc->reg[7] & 127) * character_height)
             hw->irq_vsync_delay = 2;
+        clock_vsync_pulse(crtc, character_height);
         clock_vsync_line(hw);
     }
     /* Forced after acceptance, so a VSYNC on the same tick wins. */

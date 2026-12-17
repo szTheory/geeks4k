@@ -510,11 +510,9 @@ static fixture make_asic_cartridge(uint8_t target, bool markers)
     out_byte(&code, 0xf7, 0x82);
     ay_select(&code, 14);
     out_byte(&code, 0xf7, 0x92);
-    const uint8_t wait_vsync[] = {
-        0x01, 0x00, 0xf5, /* PPI port B */
-        0xed, 0x78, 0xe6, 1, 0x28, 0xfa /* IN A,(C); AND 1; JR Z back */
-    };
-    append(&code, wait_vsync, sizeof(wait_vsync));
+    /* An edge, not the level: the pulse under way at reset outlasts the R7
+     * write above, and the first interrupt must come after a picture. */
+    wait_vsync_edges(&code, 1);
     out_byte(&code, 0x7f, 0x92); /* Clear any pending legacy IRQ and reset its divider. */
     store_byte(&code, 0x6800, target);
     const uint8_t enable_irq = 0xfb;

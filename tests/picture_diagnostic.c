@@ -356,6 +356,8 @@ static void period_test(void)
     gx4000_destroy(machine);
 }
 
+static void pulse_test(void);
+
 static void vsync_test(void)
 {
     gx4000_frame frame;
@@ -391,6 +393,116 @@ static void vsync_test(void)
         }
         gx4000_destroy(machine);
     }
+    pulse_test();
+}
+
+/* Store PPI port B bit 0, the CRTC VSYNC level. */
+static void store_vsync(fixture *code, uint16_t address)
+{
+    const uint8_t instructions[] = {
+        0x01, 0x00, 0xf5, /* LD BC,&F500 */
+        0xed, 0x78, 0xe6, 1, 0x32, (uint8_t)address, (uint8_t)(address >> 8)
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+/* A line is 64 us and one wait loop about 7 us, so each read sits at least half
+ * a line from the edge it tests. Stage 1 is stored after the five reads. */
+static fixture make_pulse_cartridge(void)
+{
+    fixture code = {0};
+    picture_start(&code);
+    picture_timing(&code, &standard);
+    wait_vsync_edges(&code, 2);
+    /* Line 1 of an 8-line pulse: neither R7 nor R9 ends it. */
+    ay_wait_loops(&code, 12);
+    crtc_write(&code, 7, 127);
+    crtc_write(&code, 9, 31);
+    store_vsync(&code, STAGE + 1);
+    crtc_write(&code, 9, 7);
+    /* Line 3: a width of 2 is already passed, so the 4-bit count wraps and
+     * the pulse lasts 16 + 2 lines. Read on lines 12 and 22. */
+    ay_wait_loops(&code, 9);
+    crtc_write(&code, 3, 0x2e);
+    ay_wait_loops(&code, 76);
+    store_vsync(&code, STAGE + 2);
+    ay_wait_loops(&code, 91);
+    store_vsync(&code, STAGE + 3);
+    crtc_write(&code, 3, 0x8e);
+    crtc_write(&code, 7, 30);
+    /* Line 2: a width of 5 is still ahead. Read on lines 3 and 6. */
+    wait_vsync_edges(&code, 1);
+    ay_wait_loops(&code, 20);
+    crtc_write(&code, 3, 0x5e);
+    ay_wait_loops(&code, 13);
+    store_vsync(&code, STAGE + 4);
+    ay_wait_loops(&code, 23);
+    store_vsync(&code, STAGE + 5);
+    store_byte(&code, STAGE, 1);
+    return finish(&code);
+}
+
+/* The guest moves R7 away one line into each VSYNC and restores it about 7 ms
+ * later, as split-screen code does. */
+static fixture make_moved_vsync_cartridge(void)
+{
+    fixture code = {0};
+    picture_start(&code);
+    picture_timing(&code, &standard);
+    const size_t top = code.size;
+    wait_vsync_edges(&code, 1);
+    ay_wait_loops(&code, 10);
+    crtc_write(&code, 7, 127);
+    ay_wait_loops(&code, 1000);
+    crtc_write(&code, 7, 30);
+    const size_t operand = append_jump(&code, 0xc3);
+    patch_jump(&code, operand, top);
+    return wrap_cartridge(&code, 0);
+}
+
+/* A VSYNC pulse, once started, is counted to its width. */
+static void pulse_test(void)
+{
+    fixture image = make_pulse_cartridge();
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    while (gx4000_diagnostic_ram(machine, STAGE) != 1) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+    }
+    static const uint8_t levels[] = {1, 1, 0, 1, 0};
+    for (unsigned i = 0; i < 5; ++i)
+        CHECK(gx4000_diagnostic_ram(machine, (uint16_t)(STAGE + 1 + i)) == levels[i]);
+    gx4000_destroy(machine);
+
+    /* The picture stays where R7 = 30 puts it, one per 312 lines. */
+    image = make_moved_vsync_cartridge();
+    machine = boot(&image);
+    uint64_t previous = wait_frame(machine, 2, &frame);
+    for (unsigned n = 3; n <= 6; ++n) {
+        const uint64_t tick = wait_frame(machine, n, &frame);
+        CHECK(tick - previous == 312 * PERIOD_TICKS);
+        expect_rectangle(&frame, (rectangle){64, 704, 39, 239});
+        previous = tick;
+    }
+    gx4000_destroy(machine);
+
+    /* F = 37 * 8 + 10 = 306 and V = 38 * 8 = 304, so the frame ends two lines
+     * into the pulse and line 0 is its third. y = L + 2 - 33. */
+    timing t = standard;
+    t.r4 = 36;
+    t.r5 = 10;
+    t.r7 = 38;
+    image = make_picture_cartridge(t);
+    machine = boot(&image);
+    previous = wait_frame(machine, 1, &frame);
+    for (unsigned n = 2; n <= 3; ++n) {
+        const uint64_t tick = wait_frame(machine, n, &frame);
+        CHECK(tick - previous == 306 * PERIOD_TICKS);
+        expect_rectangle(&frame, (rectangle){64, 704, 0, 169});
+        previous = tick;
+    }
+    gx4000_destroy(machine);
 }
 
 /* R2 = 100 is past R0 = 63, so there is no HSYNC once the registers are set.
