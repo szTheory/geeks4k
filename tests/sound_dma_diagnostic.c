@@ -1628,6 +1628,225 @@ static void dma_irq_native_test(const char *path)
     printf("ASIC DMA interrupt log verified after %u frames\n", frames);
 }
 
+/* Interrupt device cases. One line is one HSYNC and 24 character clocks. A
+ * memset device has IVR 00h, so every acknowledge case writes 6805h first. */
+static void dma_irq_line(void)
+{
+    gx4000_asic_dma_hsync(&dma_device);
+    for (unsigned character = 0; character < 24; ++character) {
+        uint16_t load;
+        gx4000_asic_dma_clock(&dma_device, dma_ram, &load);
+    }
+}
+
+static void dma_irq_status(const char *name, uint8_t expected)
+{
+    const uint8_t actual = gx4000_asic_read(&dma_device, 0x6c0f);
+    if (actual != expected) {
+        fprintf(stderr, "DMA IRQ state %s: got status %02X, expected %02X\n", name, actual,
+                expected);
+        exit(EXIT_FAILURE);
+    }
+}
+
+static void dma_irq_ack(const char *name, uint8_t vector, bool raster, uint8_t status)
+{
+    bool got_raster = !raster;
+    const uint8_t got = gx4000_asic_acknowledge(&dma_device, &got_raster);
+    if (got != vector || got_raster != raster) {
+        fprintf(stderr, "DMA IRQ state %s: got vector %02X raster %d, expected %02X and %d\n",
+                name, got, got_raster, vector, raster);
+        exit(EXIT_FAILURE);
+    }
+    dma_irq_status(name, status);
+}
+
+/* INT and STOP on every channel of the 6C0Fh pending mask, then the IVR. */
+static void dma_irq_pending(uint8_t pending, uint8_t ivr)
+{
+    static const uint16_t raise[] = {0x4030};
+    static const dma_list list[3] = {LIST(raise), LIST(raise), LIST(raise)};
+    static const uint8_t prescaler[3] = {0, 0, 0};
+    const uint8_t mask = (uint8_t)((pending >> 6 & 1) | (pending >> 4 & 2) | (pending >> 2 & 4));
+    dma_multi_start(list, prescaler, mask);
+    gx4000_asic_write(&dma_device, 0x6805, ivr);
+    dma_irq_line();
+}
+
+static void dma_irq_state_test(void)
+{
+    static const uint8_t zero[3] = {0, 0, 0};
+
+    memset(&dma_device, 0, sizeof(dma_device));
+    dma_irq_status("after reset", 0x00);
+
+    /* STOP, INT and both on channel 0. */
+    {
+        static const uint16_t stop[] = {0x4020}, raise[] = {0x4010}, both[] = {0x4030};
+        dma_state_start(stop, COUNT(stop), 0);
+        dma_irq_line();
+        dma_irq_status("STOP without INT", 0x00);
+        dma_state_start(raise, COUNT(raise), 0);
+        dma_irq_line();
+        dma_irq_status("INT alone", 0x41);
+        dma_state_start(both, COUNT(both), 0);
+        dma_irq_line();
+        dma_irq_status("INT with STOP", 0x40);
+    }
+
+    /* 4011h sets the interrupt and takes the loop. */
+    {
+        static const uint16_t loop[] = {0x2001, 0x4011, 0x4020};
+        dma_state_start(loop, COUNT(loop), 0);
+        dma_irq_line();
+        dma_irq_status("before INT with LOOP", 0x01);
+        dma_irq_line();
+        dma_irq_status("INT with LOOP", 0x41);
+        gx4000_asic_write(&dma_device, 0x6c0f, 0x41);
+        dma_irq_status("cleared inside the loop", 0x01);
+        dma_irq_line();
+        dma_irq_status("loop taken", 0x41);
+        gx4000_asic_write(&dma_device, 0x6c0f, 0x41);
+        dma_irq_line();
+        dma_irq_status("loop finished", 0x00);
+    }
+
+    static const uint8_t single[3] = {0x40, 0x20, 0x10};
+    for (unsigned c = 0; c < 3; ++c) {
+        dma_irq_pending(single[c], 0x00);
+        dma_irq_status("INT on one channel", single[c]);
+    }
+
+    /* A second INT before service leaves one pending interrupt. */
+    {
+        static const uint16_t twice[] = {0x4010, 0x4010, 0x4020};
+        dma_state_start(twice, COUNT(twice), 0);
+        dma_irq_line();
+        dma_irq_status("first INT", 0x41);
+        dma_irq_line();
+        dma_irq_status("second INT", 0x41);
+        dma_irq_line();
+        dma_irq_status("STOP keeps pending", 0x40);
+        gx4000_asic_write(&dma_device, 0x6c0f, 0x40);
+        dma_irq_status("one write clears both INTs", 0x00);
+    }
+
+    /* Writing 0 and the enables leaves pending alone. */
+    dma_irq_pending(0x40, 0x00);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x00);
+    dma_irq_status("write 0", 0x40);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x07);
+    dma_irq_status("write the enables", 0x47);
+
+    /* Write 1 clears that bit only, and again changes nothing. */
+    dma_irq_pending(0x70, 0x00);
+    dma_irq_status("three INTs", 0x70);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x20);
+    dma_irq_status("clear channel 1", 0x50);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x20);
+    dma_irq_status("clear channel 1 again", 0x50);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x70);
+    dma_irq_status("clear all", 0x00);
+
+    /* A clear on the line where channel 1 raises, before its slot. The write
+     * keeps channel 1 enabled. */
+    {
+        static const uint16_t first[] = {0x4030}, later[] = {0x4000, 0x4030};
+        static const dma_list list[3] = {LIST(first), LIST(later), NONE};
+        dma_multi_start(list, zero, 3);
+        dma_irq_line();
+        dma_irq_status("channel 0 before the clear", 0x42);
+        gx4000_asic_dma_hsync(&dma_device);
+        gx4000_asic_write(&dma_device, 0x6c0f, 0x42);
+        dma_irq_status("cleared before the slot", 0x02);
+        for (unsigned character = 0; character < 24; ++character) {
+            uint16_t load;
+            gx4000_asic_dma_clock(&dma_device, dma_ram, &load);
+        }
+        dma_irq_status("channel 1 raised after the clear", 0x20);
+    }
+
+    /* IVR bit 0 set: acknowledge clears nothing. */
+    dma_irq_pending(0x70, 0xaf);
+    dma_irq_ack("held channel 2", 0xa8, false, 0x70);
+    dma_irq_ack("held channel 2 again", 0xa8, false, 0x70);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x10);
+    dma_irq_ack("held channel 1", 0xaa, false, 0x60);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x20);
+    dma_irq_ack("held channel 0", 0xac, false, 0x40);
+    gx4000_asic_write(&dma_device, 0x6c0f, 0x40);
+    dma_irq_status("held all cleared", 0x00);
+
+    /* IVR bit 0 clear: acknowledge drops the served source. */
+    dma_irq_pending(0x70, 0xa8);
+    dma_irq_ack("auto channel 2", 0xa8, false, 0x60);
+    dma_irq_ack("auto channel 1", 0xaa, false, 0x40);
+    dma_irq_ack("auto channel 0", 0xac, false, 0x00);
+
+    /* Every pending subset, served channel 2, then 1, then 0. */
+    {
+        static const struct {
+            uint8_t pending, count, vector[3], status[3];
+        } subset[] = {
+            {0x10, 1, {0xa8}, {0x00}},
+            {0x20, 1, {0xaa}, {0x00}},
+            {0x30, 2, {0xa8, 0xaa}, {0x20, 0x00}},
+            {0x40, 1, {0xac}, {0x00}},
+            {0x50, 2, {0xa8, 0xac}, {0x40, 0x00}},
+            {0x60, 2, {0xaa, 0xac}, {0x40, 0x00}},
+            {0x70, 3, {0xa8, 0xaa, 0xac}, {0x60, 0x40, 0x00}}
+        };
+        for (size_t i = 0; i < COUNT(subset); ++i) {
+            dma_irq_pending(subset[i].pending, 0xa8);
+            dma_irq_status("pending subset", subset[i].pending);
+            for (unsigned n = 0; n < subset[i].count; ++n)
+                dma_irq_ack("subset order", subset[i].vector[n], false, subset[i].status[n]);
+        }
+    }
+
+    /* Raster is served before all three channels. */
+    dma_irq_pending(0x70, 0xa8);
+    dma_device.raster_pending = true;
+    dma_irq_ack("raster first", 0xae, true, 0xf0);
+    dma_irq_ack("then channel 2", 0xa8, false, 0x60);
+
+    /* D7 is history until the next acknowledge. */
+    {
+        static const uint16_t raise[] = {0x4030};
+        dma_state_start(raise, COUNT(raise), 0);
+        gx4000_asic_write(&dma_device, 0x6805, 0xa8);
+        dma_device.raster_pending = true;
+        dma_irq_ack("raster", 0xae, true, 0x81);
+        dma_irq_line();
+        dma_irq_status("channel 0 after raster", 0xc0);
+        dma_irq_ack("channel 0 after raster", 0xac, false, 0x00);
+    }
+
+    /* Order follows the source, not the line the INT ran on. */
+    {
+        static const uint16_t first[] = {0x4030}, later[] = {0x4000, 0x4030};
+        static const dma_list list[3] = {LIST(first), NONE, LIST(later)};
+        dma_multi_start(list, zero, 5);
+        gx4000_asic_write(&dma_device, 0x6805, 0xa8);
+        dma_irq_line();
+        dma_irq_status("channel 0 on line 0", 0x44);
+        dma_irq_line();
+        dma_irq_status("channel 2 on line 1", 0x50);
+        dma_irq_ack("later channel 2 first", 0xa8, false, 0x40);
+    }
+
+    dma_irq_pending(0x40, 0xf9);
+    dma_irq_ack("IVR F9h", 0xfc, false, 0x40);
+    dma_irq_pending(0x40, 0x01);
+    dma_irq_ack("IVR 01h", 0x04, false, 0x40);
+
+    memset(&dma_device, 0, sizeof(dma_device));
+    gx4000_asic_write(&dma_device, 0x6805, 0xa8);
+    dma_irq_ack("nothing pending", 0xae, true, 0x80);
+
+    puts("ASIC DMA interrupt state verified pending, clearing, priority and vectors");
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "emit-dma-irq") == 0) {
@@ -1664,6 +1883,10 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "dma-channels") == 0) {
         dma_channels_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 2 && strcmp(argv[1], "dma-irq-state") == 0) {
+        dma_irq_state_test();
         return EXIT_SUCCESS;
     }
     CHECK(argc == 2 && strcmp(argv[1], "dma-state") == 0);
