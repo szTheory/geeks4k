@@ -325,6 +325,30 @@ static uint16_t screen_address(unsigned ma, unsigned raster)
                       ((ma & 0x03ff) << 1));
 }
 
+/* Soft scroll (6804h). The Arnold V specification 1.4 has bits 0-3 move the
+ * screen right, bits 4-6 add to the scan line address and bit 7 extend the
+ * border. The four points below go further than it does. None was measured on
+ * hardware; the emulators named were read as source, not run.
+ * 1. Write timing is an inference, the specification being silent. Bits 4-6
+ *    act from the next character drawn, as CPCEC, MAME, Caprice32 and Arnold
+ *    have it. Bits 0-3 are latched once per scan line, as CPCEC and MAME do
+ *    and Caprice32 does not. Bit 7 is sampled at column 0 of each line, so a
+ *    write during a line shows from the next one; CPCEC samples it at the end
+ *    of the line instead.
+ * 2. Vertical carry: with R9 = 7, a sum past raster 7 reads the next character
+ *    row. CPCEC, MAME, Caprice32 and Arnold agree. With R9 other than 7 they
+ *    differ, and carrying above R9 while keeping the low three raster bits is
+ *    an inference.
+ * 3. Left edge with bit 7 clear: border ink is an inference. The specification
+ *    says the shifted-in data is random; CPCEC and MAME draw border ink and
+ *    Caprice32 differs.
+ * 4. Split: comparing the unscrolled line is documented in Kevin Thacker's
+ *    Plus hardware notes, and the specification has scrolling act on the whole
+ *    screen. How the vertical carry meets the split address is unresolved.
+ *    With the split on raster 7 - v to 6, v being bits 4-6, CPCEC draws the
+ *    lower area one character row behind MAME and Caprice32, followed here.
+ * Bit 7 covering sprites follows the specification's priority order, border
+ * above sprites; MAME draws sprites over it. */
 static void draw_character(gx4000_hardware *hw, unsigned character_height)
 {
     gx4000_crtc *crtc = &hw->crtc;
