@@ -2,6 +2,7 @@
 #include "diagnostic.h"
 #include "asic.h"
 #include "fixture.h"
+#include "dma_irq_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1424,8 +1425,220 @@ static void dma_state_test(void)
     puts("ASIC DMA channel state verified pause, repeat and control-bit boundaries");
 }
 
+/* Append tag A and the 6C0Fh byte to the log. */
+static void dma_irq_record_routine(fixture *code)
+{
+    const uint8_t routine[] = {
+        0x2a, DMA_IRQ_NEXT & 255, DMA_IRQ_NEXT >> 8, /* LD HL,(next) */
+        0x77, 0x23,                                  /* LD (HL),A; INC HL */
+        0x3a, 0x0f, 0x6c,                            /* LD A,(&6C0F) */
+        0x77, 0x23,                                  /* LD (HL),A; INC HL */
+        0x22, DMA_IRQ_NEXT & 255, DMA_IRQ_NEXT >> 8, /* LD (next),HL */
+        0xc9                                         /* RET */
+    };
+    append(code, routine, sizeof(routine));
+}
+
+static void dma_irq_record(fixture *code, uint8_t tag, size_t record)
+{
+    const uint8_t load[] = {0x3e, tag}; /* LD A,tag */
+    append(code, load, sizeof(load));
+    patch_jump(code, append_jump(code, 0xcd), record);
+}
+
+/* A handler records its tag and counts. A DMA handler, channel 0 to 2, then
+ * writes its clear byte to 6C0Fh; channel -1 writes nothing. */
+static size_t dma_irq_handler(fixture *code, uint8_t tag, int channel, size_t record)
+{
+    const size_t start = code->size;
+    const uint8_t push[] = {0xf5, 0xe5}; /* PUSH AF; PUSH HL */
+    append(code, push, sizeof(push));
+    dma_irq_record(code, tag, record);
+    const uint8_t count[] = {0x21, DMA_IRQ_COUNT & 255, DMA_IRQ_COUNT >> 8, 0x34}; /* INC (HL) */
+    append(code, count, sizeof(count));
+    if (channel >= 0)
+        copy_byte(code, (uint16_t)(DMA_IRQ_CLEAR + channel), 0x6c0f);
+    const uint8_t leave[] = {0xe1, 0xf1, 0xfb, 0xed, 0x4d}; /* POP; POP; EI; RETI */
+    append(code, leave, sizeof(leave));
+    return start;
+}
+
+/* HALT until the count is reached. The compare runs under DI, so an interrupt
+ * cannot slip between it and the HALT. Ends with interrupts disabled. */
+static void dma_irq_wait(fixture *code, uint8_t count)
+{
+    const uint8_t loop[] = {
+        0xf3,                                          /* DI */
+        0x3a, DMA_IRQ_COUNT & 255, DMA_IRQ_COUNT >> 8, /* LD A,(count) */
+        0xfe, count, 0x30, 0x04,                       /* CP count; JR NC,out */
+        0xfb, 0x76, 0x18, 0xf4                         /* EI; HALT; JR back */
+    };
+    append(code, loop, sizeof(loop));
+}
+
+static fixture make_dma_irq_cartridge(void)
+{
+    static const uint8_t zeros[64] = {0};
+    static const uint16_t list[] = {0x4030}; /* INT and STOP */
+    fixture code = {0};
+    const uint8_t di = 0xf3, halt = 0x76;
+    append(&code, &di, 1);
+    const size_t to_main = append_jump(&code, 0xc3);
+    append(&code, zeros, 0x38 - code.size);
+    const size_t to_im1 = append_jump(&code, 0xc3);
+
+    const size_t record = code.size;
+    dma_irq_record_routine(&code);
+    patch_jump(&code, to_im1, code.size);
+    const uint8_t im1[] = {0xfb, 0xed, 0x4d}; /* EI; RETI */
+    append(&code, im1, sizeof(im1));
+    const size_t raster = dma_irq_handler(&code, 0xf6, -1, record);
+    const size_t channel2 = dma_irq_handler(&code, 0xf0, 2, record);
+    const size_t channel1 = dma_irq_handler(&code, 0xf2, 1, record);
+    const size_t channel0 = dma_irq_handler(&code, 0xf4, 0, record);
+    const size_t wrong = dma_irq_handler(&code, 0xee, -1, record);
+
+    patch_jump(&code, to_main, code.size);
+    const uint8_t stack[] = {0x31, 0x00, 0xbf}; /* LD SP,&BF00 */
+    append(&code, stack, sizeof(stack));
+    store_byte(&code, DMA_IRQ_NEXT, DMA_IRQ_LOG & 255);
+    store_byte(&code, DMA_IRQ_NEXT + 1, DMA_IRQ_LOG >> 8);
+    store_byte(&code, DMA_IRQ_COUNT, 0);
+    for (unsigned c = 0; c < 3; ++c)
+        store_byte(&code, (uint16_t)(DMA_IRQ_CLEAR + c), 0);
+    /* Base RAM remains the source after this page is covered by ASIC RAM. */
+    store_words(&code, 0x4000, list, COUNT(list));
+
+    for (unsigned offset = 0; offset <= 0x100; offset += 2) {
+        store_byte(&code, (uint16_t)(0x9000 + offset), (uint8_t)wrong);
+        store_byte(&code, (uint16_t)(0x9001 + offset), (uint8_t)(wrong >> 8));
+    }
+    const size_t vector[] = {channel2, channel1, channel0, raster};
+    for (unsigned i = 0; i < COUNT(vector); ++i) {
+        store_byte(&code, (uint16_t)(0x90a8 + 2 * i), (uint8_t)vector[i]);
+        store_byte(&code, (uint16_t)(0x90a9 + 2 * i), (uint8_t)(vector[i] >> 8));
+    }
+
+    map_asic(&code);
+    static const uint8_t inks[] = {0x00, 0x00, 0xf0, 0x00}; /* Black and red. */
+    for (unsigned i = 0; i < COUNT(inks); ++i)
+        store_byte(&code, (uint16_t)(0x6400 + i), inks[i]);
+    out_byte(&code, 0x7f, 0x82);
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+    crtc_write(&code, 4, 38);
+    crtc_write(&code, 6, 25);
+    crtc_write(&code, 7, 30);
+    crtc_write(&code, 9, 7);
+    crtc_write(&code, 12, 0x30);
+    store_byte(&code, 0x6800, 100); /* PRI: no 52-line interrupt exists. */
+    const uint8_t mode[] = {0x3e, 0x90, 0xed, 0x47, 0xed, 0x5e}; /* LD I,&90; IM 2 */
+    append(&code, mode, sizeof(mode));
+    store_byte(&code, 0x6805, 0xa8);
+    wait_vsync_edges(&code, 1);
+    out_byte(&code, 0x7f, 0x92); /* Drop a stale raster. */
+
+    dma_irq_record(&code, 0x81, record);
+    store_byte(&code, 0x6c00, 0x00);
+    store_byte(&code, 0x6c01, 0x40);
+    store_byte(&code, 0x6c02, 0);
+    store_byte(&code, 0x6c0f, 0x01);
+    dma_irq_wait(&code, 1);
+
+    /* Paint each log entry as one character row: tag, gap, 6C0Fh byte. */
+    for (unsigned i = 0; i < DMA_IRQ_LOG_ENTRIES; ++i)
+        for (unsigned r = 0; r < 8; ++r) {
+            const uint16_t row = (uint16_t)(0xc000 + 0x800 * r + 80 * i);
+            copy_byte(&code, (uint16_t)(DMA_IRQ_LOG + 2 * i), row);
+            copy_byte(&code, (uint16_t)(DMA_IRQ_LOG + 2 * i + 1), (uint16_t)(row + 2));
+        }
+    store_byte(&code, DMA_IRQ_DONE, DMA_IRQ_DONE_VALUE);
+    append(&code, &di, 1);
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+enum { DMA_IRQ_FRAME_BYTES = 640 * 200 * 3 };
+
+static void dma_irq_capture(const gx4000 *machine, uint8_t *log, uint8_t *pixels)
+{
+    for (unsigned i = 0; i < 2 * DMA_IRQ_LOG_ENTRIES; ++i)
+        log[i] = gx4000_diagnostic_ram(machine, (uint16_t)(DMA_IRQ_LOG + i));
+    gx4000_frame frame;
+    CHECK(gx4000_get_frame(machine, &frame));
+    CHECK(frame.width == 640 && frame.height == 200);
+    for (unsigned y = 0; y < 200; ++y)
+        memcpy(pixels + y * 640 * 3, frame.rgb + y * frame.stride, 640 * 3);
+}
+
+static void dma_irq_native_test(const char *path)
+{
+    const fixture image = read_fixture(path);
+    const fixture generated = make_dma_irq_cartridge();
+    CHECK(image.size == generated.size && memcmp(image.bytes, generated.bytes, image.size) == 0);
+    gx4000 *machine = boot(&image);
+    unsigned frames = 0;
+    while (gx4000_diagnostic_ram(machine, DMA_IRQ_DONE) != DMA_IRQ_DONE_VALUE) {
+        CHECK(frames < DMA_IRQ_RUNS);
+        CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+        ++frames;
+    }
+    CHECK(gx4000_advance(machine, 2 * PAL_FRAME_TICKS));
+    const uint32_t ticks = (frames + 2) * PAL_FRAME_TICKS;
+
+    static uint8_t pixels[DMA_IRQ_FRAME_BYTES], replay_pixels[DMA_IRQ_FRAME_BYTES];
+    uint8_t log[2 * DMA_IRQ_LOG_ENTRIES], replay_log[2 * DMA_IRQ_LOG_ENTRIES];
+    dma_irq_capture(machine, log, pixels);
+    bool same = true;
+    for (unsigned i = 0; i < DMA_IRQ_LOG_ENTRIES; ++i)
+        if (log[2 * i] != dma_irq_log[i][0] || log[2 * i + 1] != dma_irq_log[i][1]) {
+            fprintf(stderr, "DMA IRQ log entry %u: got %02X %02X, expected %02X %02X\n", i,
+                    log[2 * i], log[2 * i + 1], dma_irq_log[i][0], dma_irq_log[i][1]);
+            same = false;
+        }
+    CHECK(same);
+    const unsigned next = gx4000_diagnostic_ram(machine, DMA_IRQ_NEXT) |
+                          (unsigned)gx4000_diagnostic_ram(machine, DMA_IRQ_NEXT + 1) << 8;
+    CHECK(next == DMA_IRQ_LOG + 2 * DMA_IRQ_LOG_ENTRIES);
+
+    gx4000_frame frame;
+    CHECK(gx4000_get_frame(machine, &frame));
+    for (unsigned i = 0; i < DMA_IRQ_LOG_ENTRIES; ++i)
+        for (unsigned column = 0; column < 2; ++column)
+            for (unsigned bit = 0; bit < 8; ++bit)
+                expect_pixel(&frame, 16 * column + bit, 8 * i,
+                             (dma_irq_log[i][column] & (0x80 >> bit)) != 0 ? 255 : 0, 0, 0);
+
+    /* The same ticks after reset, whole and in two advances. */
+    for (unsigned split = 0; split < 2; ++split) {
+        CHECK(gx4000_reset(machine));
+        if (split != 0) {
+            CHECK(gx4000_advance(machine, ticks / 2 + 1));
+            CHECK(gx4000_advance(machine, ticks - ticks / 2 - 1));
+        } else {
+            CHECK(gx4000_advance(machine, ticks));
+        }
+        dma_irq_capture(machine, replay_log, replay_pixels);
+        CHECK(memcmp(log, replay_log, sizeof(log)) == 0);
+        CHECK(memcmp(pixels, replay_pixels, sizeof(pixels)) == 0);
+    }
+    gx4000_destroy(machine);
+    printf("ASIC DMA interrupt log verified after %u frames\n", frames);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "emit-dma-irq") == 0) {
+        const fixture image = make_dma_irq_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "dma-irq") == 0) {
+        dma_irq_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
     if (argc == 3 && strcmp(argv[1], "emit-dma") == 0) {
         const fixture image = make_dma_cartridge();
         emit(&image, argv[2]);

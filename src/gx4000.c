@@ -489,7 +489,7 @@ static void clock_cpu(gx4000 *machine)
     const bool wait = (hw->ticks & 3) != GX4000_WAIT_PHASE;
     if (wait)
         pins |= Z80_WAIT;
-    if (hw->asic.raster_pending)
+    if (hw->asic.raster_pending || hw->asic.dma_irq != 0)
         pins |= Z80_INT;
     if (hw->fetch_pending && (pins & Z80_WAIT) == 0) {
         hw->fetch_pending = false;
@@ -518,12 +518,14 @@ static void clock_cpu(gx4000 *machine)
         else
             hw->ram[address] = data;
     } else if ((pins & (Z80_IORQ | Z80_M1)) == (Z80_IORQ | Z80_M1)) {
-        const uint8_t vector = (hw->asic.ivr & 0xf8) | 6;
+        bool raster;
+        const uint8_t vector = gx4000_asic_acknowledge(&hw->asic, &raster);
         Z80_SET_DATA(pins, vector);
-        hw->asic.raster_pending = false;
-        hw->irq_scanlines &= 31;
-        hw->asic.raster_acknowledged = true;
-        hw->raster_irq.acknowledged = hw->ticks;
+        /* A DMA acknowledge leaves the raster line counter alone. */
+        if (raster) {
+            hw->irq_scanlines &= 31;
+            hw->raster_irq.acknowledged = hw->ticks;
+        }
     } else if ((pins & (Z80_IORQ | Z80_WR)) == (Z80_IORQ | Z80_WR)) {
         port_write(hw, address, Z80_GET_DATA(pins));
     } else if ((pins & (Z80_IORQ | Z80_RD)) == (Z80_IORQ | Z80_RD)) {

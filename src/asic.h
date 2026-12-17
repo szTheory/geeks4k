@@ -41,6 +41,7 @@ typedef struct {
     unsigned dma_delay; /* Characters until the next pending channel runs. */
     uint8_t dma_enabled; /* Bit c is channel c. */
     uint8_t dma_pending; /* Channels with a slot on this line not yet run. */
+    uint8_t dma_irq; /* Pending interrupts in their 6C0Fh bits: 40h, 20h, 10h. */
 } gx4000_asic;
 
 void gx4000_asic_crtc_select(gx4000_asic *asic, uint8_t value);
@@ -49,6 +50,9 @@ uint8_t gx4000_asic_read(const gx4000_asic *asic, uint16_t address);
 void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value);
 void gx4000_asic_dma_hsync(gx4000_asic *asic);
 bool gx4000_asic_dma_clock(gx4000_asic *asic, const uint8_t *ram, uint16_t *load);
+/* Interrupt acknowledge: returns the vector and sets raster when the source
+ * served is the raster interrupt. */
+uint8_t gx4000_asic_acknowledge(gx4000_asic *asic, bool *raster);
 void gx4000_asic_overlay(const gx4000_asic *asic, unsigned x, unsigned y,
                          uint8_t pens[16]);
 
