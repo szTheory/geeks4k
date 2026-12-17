@@ -56,7 +56,9 @@ no cycle stealing.
 The soft scroll register at 6804h works on the playfield. Bits 0 to 3 shift it
 right and bits 4 to 6 move it up. Bit 7 extends the border over the first 16
 pixels and covers sprites. Both sides of a screen split take the offsets,
-sprites do not move, and reset clears the register. None of this was measured
+sprites do not move, and reset clears the register. Scroll stays active with the
+last value written after an ASIC relock, which a partial reading of MAME
+supports while the specification question stays open. None of this was measured
 on hardware. The Arnold V specification 1.4 describes the fields and the border
 priority. The write timing is an inference from emulator behaviour: bits 0 to 3
 are latched once per scan line, bits 4 to 6 act from the next character, and

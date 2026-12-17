@@ -198,13 +198,9 @@ exact build.
 
 ## Changes since the previous playtest bundle
 
-- Sound lists gain pause with its prescaler, repeat and loop.
-- Three sound DMA channels run in slot order 0, 1, 2, each with its own list
-  and control.
-- The dma-list and dma-channels cartridges are now in the bundle.
 - The soft scroll register at 6804h now shifts the playfield and widens the left
-  border, and the scroll cartridge is in the bundle. The published 0.9.0
-  prerelease does not have this.
+  border.
+- The scroll cartridge is in the bundle.
 
 ## Limits
 
@@ -240,8 +236,19 @@ the GX4000 is an inference. Where memory and I/O accesses land within a stretche
 unverified. The release check uses the bundled cartridges in a headless Linux
 libretro frontend and supports no claim of commercial compatibility. Steam
 Deck RetroArch play, exact hardware timing, DMA interrupts and save states
-remain open. Soft scroll was not measured on hardware: its write timing, the
-vertical carry with character heights other than eight lines and the border ink
-in the shifted-in pixels are inferences, the last where the specification says
-random data. How the vertical offset meets a split in the middle of a character
-row is unresolved between emulators.
+remain open.
+
+None of the following soft scroll behaviour was measured on hardware. Write
+timing is an inference from emulator behaviour: bits 0 to 3 are latched once per
+scan line, bits 4 to 6 act from the next character, and bit 7 is sampled at the
+start of each line, so a write during a line shows from the next one. In the
+vertical carry, with eight-line characters a sum past the last raster line reads
+the next character row. For other character heights the core carries above the
+height and keeps the low three raster bits, which is an inference. It carries at
+most one character row. At the left edge the pixels shifted in are drawn as
+border ink, where the specification says they hold random data. Both sides of a
+screen split take the offsets. How the vertical offset meets a split in the
+middle of a character row is unresolved between emulators, and this core follows
+MAME and Caprice32. Scroll stays active with the last value written after an
+ASIC relock. A partial reading of MAME supports this and the specification
+question is open.
