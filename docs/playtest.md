@@ -1,8 +1,8 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.9.0, an experimental libretro core. With the
+This bundle is geeks4k version 0.10.0, an experimental libretro core. With the
 core and a cartridge loaded, RetroArch's menu title should read
-`geeks4k (0.9.0)`. Core Information stays empty because the bundle has no core
+`geeks4k (0.10.0)`. Core Information stays empty because the bundle has no core
 info file. It needs Linux x86_64 with GLIBC 2.14 or newer. These files have had
 no Steam Deck run and no RetroArch run on any machine, so the steps below have
 not been tried with them.
@@ -12,7 +12,7 @@ not been tried with them.
 1. In Desktop Mode, download the Linux x86_64 playtest archive and its
    `.sha256` file into the same folder. In a terminal in that folder, run
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
-2. Extract the archive into its own folder. To check the core and all seven
+2. Extract the archive into its own folder. To check the core and all eight
    cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
 3. Open RetroArch and find its cores folder in **Settings → Directory →
    Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
@@ -39,6 +39,7 @@ and the cartridges.
 | `libretro-dma.cpr` | Authored cartridge, described below. |
 | `libretro-dma-list.cpr` | Authored cartridge, described below. |
 | `libretro-dma-channels.cpr` | Authored cartridge, described below. |
+| `libretro-scroll.cpr` | Authored cartridge, described below. |
 | `libretro-split.cpr` | Authored cartridge, described below. |
 | `BUILD.txt` | Source commit, target, build tool versions and the geeks4k version. |
 | `LICENSE` | The project license. |
@@ -79,6 +80,14 @@ and the cartridges.
   the others play and restarts it. After the last list stops the output stays
   at a constant level. It is for checking independent control of three
   channels in the headless test.
+- `libretro-scroll.cpr` is silent. In about a second it steps the soft scroll
+  register through horizontal, vertical and border settings, two screen splits
+  and a briefly narrower screen with taller characters, with red dots jumping
+  around a black screen with a blue strip at the left and a small green sprite
+  that stays put. While the screen is narrower, blue also shows as a wide band on
+  the right and a thin one at the bottom. It ends with the offsets and the
+  left border strip held. This description comes from the cartridge source and
+  headless tests only and has not been observed in RetroArch.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near
   the upper left, plus single red dots. After about 0.2 seconds the same shape
   sits toward the right and stays there.
@@ -190,10 +199,9 @@ exact build.
 
 ## Changes since the previous playtest bundle
 
-- Sound lists gain pause with its prescaler, repeat and loop.
-- Three sound DMA channels run in slot order 0, 1, 2, each with its own list
-  and control.
-- The dma-list and dma-channels cartridges are now in the bundle.
+- The soft scroll register at 6804h now shifts the playfield and widens the left
+  border.
+- The scroll cartridge is in the bundle.
 
 ## Limits
 
@@ -228,5 +236,20 @@ The wait timings are Amstrad CPC values and applying them to
 the GX4000 is an inference. Where memory and I/O accesses land within a stretched cycle is
 unverified. The release check uses the bundled cartridges in a headless Linux
 libretro frontend and supports no claim of commercial compatibility. Steam
-Deck RetroArch play, exact hardware timing, ASIC soft scroll, DMA interrupts
-and save states remain open.
+Deck RetroArch play, exact hardware timing, DMA interrupts and save states
+remain open.
+
+None of the following soft scroll behaviour was measured on hardware. Write
+timing is an inference from emulator behaviour: bits 0 to 3 are latched once per
+scan line, bits 4 to 6 act from the next character, and bit 7 is sampled at the
+start of each line, so a write during a line shows from the next one. In the
+vertical carry, with eight-line characters a sum past the last raster line reads
+the next character row. For other character heights the core carries above the
+height and keeps the low three raster bits, which is an inference. It carries at
+most one character row. At the left edge the pixels shifted in are drawn as
+border ink, where the specification says they hold random data. Both sides of a
+screen split take the offsets. How the vertical offset meets a split in the
+middle of a character row is unresolved between emulators, and this core follows
+MAME and Caprice32. Scroll stays active with the last value written after an
+ASIC relock. A partial reading of MAME supports this and the specification
+question is open.

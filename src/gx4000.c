@@ -41,6 +41,8 @@ typedef struct {
     unsigned start_row;
     uint16_t next_split_address;
     bool split_pending;
+    uint8_t hscroll;   /* Horizontal soft scroll latched for this line. */
+    uint8_t carry[16]; /* Unshifted pens of the previous character. */
     unsigned front;
     uint64_t frame_number;
     uint64_t frame_start;
@@ -323,6 +325,34 @@ static uint16_t screen_address(unsigned ma, unsigned raster)
                       ((ma & 0x03ff) << 1));
 }
 
+/* Soft scroll (6804h). The Arnold V specification 1.4 has bits 0-3 move the
+ * screen right, bits 4-6 add to the scan line address and bit 7 extend the
+ * border. The five points below go further than it does. None was measured on
+ * hardware; the emulators named were read as source, not run.
+ * 1. Write timing is an inference, the specification being silent. Bits 4-6
+ *    act from the next character drawn, as CPCEC, MAME, Caprice32 and Arnold
+ *    have it. Bits 0-3 are latched once per scan line, as CPCEC and MAME do
+ *    and Caprice32 does not. Bit 7 is sampled at column 0 of each line, so a
+ *    write during a line shows from the next one; CPCEC samples it at the end
+ *    of the line instead.
+ * 2. Vertical carry: with R9 = 7, a sum past raster 7 reads the next character
+ *    row. CPCEC, MAME, Caprice32 and Arnold agree. With R9 other than 7 they
+ *    differ, and carrying above R9 while keeping the low three raster bits is
+ *    an inference. At most one row is carried, even where the sum spans two
+ *    or more short characters.
+ * 3. Left edge with bit 7 clear: border ink is an inference. The specification
+ *    says the shifted-in data is random; CPCEC and MAME draw border ink and
+ *    Caprice32 differs.
+ * 4. Split: comparing the unscrolled line is documented in Kevin Thacker's
+ *    Plus hardware notes, and the specification has scrolling act on the whole
+ *    screen. How the vertical carry meets the split address is unresolved.
+ *    With the split on raster 7 - v to 6, v being bits 4-6, CPCEC draws the
+ *    lower area one character row behind MAME and Caprice32, followed here.
+ * 5. Relock: the latched register keeps acting after the guest relocks the
+ *    ASIC. A partial MAME reading supports this, the specification question is
+ *    open and it is unmeasured.
+ * Bit 7 covering sprites follows the specification's priority order, border
+ * above sprites; MAME draws sprites over it. */
 static void draw_character(gx4000_hardware *hw, unsigned character_height)
 {
     gx4000_crtc *crtc = &hw->crtc;
@@ -332,16 +362,34 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
                    line * GX4000_RGB_STRIDE + column * 16 * 3;
     const unsigned row = line / character_height;
     const bool visible = column < crtc->reg[1] && row < (crtc->reg[6] & 127);
-    const unsigned ma = crtc->start + (row - crtc->start_row) * crtc->reg[1] + column;
-    const uint16_t address = screen_address(ma, line % character_height);
+    unsigned ma = crtc->start + (row - crtc->start_row) * crtc->reg[1] + column;
+    /* The vertical offset raises only the fetch address. The window, the row
+     * count and the split compare stay on the CRTC's own line. */
+    const unsigned raster = line % character_height + ((hw->asic.sscr >> 4) & 7);
+    if (raster >= character_height)
+        ma += crtc->reg[1];
+    const uint16_t address = screen_address(ma, raster);
     uint8_t pens[16];
+    if (column == 0) {
+        crtc->hscroll = hw->asic.sscr & 15;
+        memset(crtc->carry, 16, sizeof(crtc->carry));
+    }
     if (visible) {
+        uint8_t fetched[16];
         for (unsigned dot = 0; dot < 16; ++dot)
-            pens[dot] = pixel_pen(hw->video_mode, hw->ram[address + dot / 8], dot % 8);
+            fetched[dot] = pixel_pen(hw->video_mode, hw->ram[address + dot / 8], dot % 8);
+        /* Shift the playfield right before the sprites are drawn over it. */
+        const unsigned shift = crtc->hscroll;
+        memcpy(pens, crtc->carry + 16 - shift, shift);
+        memcpy(pens + shift, fetched, 16 - shift);
+        memcpy(crtc->carry, fetched, sizeof(fetched));
         gx4000_asic_overlay(&hw->asic, column * 16, line, pens);
     } else {
         memset(pens, 16, sizeof(pens));
     }
+    /* Bit 7 widens the border over the first character, sprites included. */
+    if (column == 0 && (hw->asic.sscr & 0x80) != 0)
+        memset(pens, 16, sizeof(pens));
     for (unsigned dot = 0; dot < 16; ++dot) {
         const uint16_t rgb = hw->asic.ink[pens[dot]];
         *dst++ = (uint8_t)(((rgb >> 4) & 15) * 17);
@@ -653,6 +701,11 @@ gx4000_raster_irq gx4000_diagnostic_irq(const gx4000 *machine)
 unsigned gx4000_diagnostic_character(const gx4000 *machine)
 {
     return machine->hw.crtc.column;
+}
+
+bool gx4000_diagnostic_asic_unlocked(const gx4000 *machine)
+{
+    return machine->hw.asic.unlocked;
 }
 
 uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine)

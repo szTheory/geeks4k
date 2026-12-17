@@ -220,7 +220,7 @@ fi
 
 # --- Section: documents and unmeasured claims --------------------------------
 notes=docs/release-notes.md
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|no Steam Deck run|no RetroArch run'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|no Steam Deck run|no RetroArch run|ASIC relock'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"

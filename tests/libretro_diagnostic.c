@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "geeks4k/gx4000.h"
+#include "diagnostic.h"
 #include "third_party/libretro.h"
 
 #include <dlfcn.h>
@@ -36,7 +37,10 @@ enum {
     TIMING_GUEST_LINES = 320,
     AY_RUNS = 32,
     AY_RUN_TICKS = 79872,
-    AY_RUN_CAPACITY = 959
+    AY_RUN_CAPACITY = 959,
+    SCROLL_STAGE = 0x3000,
+    SCROLL_RUNS = 60,
+    SPLIT_RUNS = 14
 };
 
 static uint64_t monotonic_ns(void)
@@ -528,14 +532,15 @@ static void test_audio(const retro_core *core, const char *path, unsigned runs)
     gx4000_destroy(native);
 }
 
-static void test_screen_split(const retro_core *core, const char *path)
+/* Compare each host frame with the native frame for the same ticks. */
+static void test_screen_split(const retro_core *core, const char *path, unsigned runs)
 {
     uint8_t content[MAX_FIXTURE];
     const size_t size = read_fixture(path, content);
     gx4000 *native = gx4000_create();
     CHECK(native != NULL && gx4000_load(native, content, size) == GX4000_OK);
     CHECK(load_file(core, path));
-    for (unsigned interval = 1; interval <= 14; ++interval) {
+    for (unsigned interval = 1; interval <= runs; ++interval) {
         run(core, 1);
         CHECK(gx4000_advance(native, 64u * 312 * 4));
         gx4000_frame frame;
@@ -556,6 +561,83 @@ static void test_screen_split(const retro_core *core, const char *path)
     gx4000_destroy(native);
 }
 
+/* The stage only labels a failure. Stage 0 is the frame after reset. */
+static void expect_host_pixel(unsigned stage, unsigned x, unsigned y, uint32_t rgb)
+{
+    const uint32_t got = host.pixels[y * WIDTH + x];
+    if (got != rgb) {
+        fprintf(stderr, "stage %u: pixel (%u,%u) got %06" PRIx32 ", expected %06" PRIx32 "\n",
+                stage, x, y, got, rgb);
+        exit(EXIT_FAILURE);
+    }
+}
+
+/* Literal host pixels first, so a wrong core fails on a named pixel. Each entry
+ * is checked on the third run that shows its stage, a frame drawn wholly with
+ * that stage. Then every pixel is compared with the native frames. */
+static void test_scroll(const retro_core *core, const char *path)
+{
+    enum { R = 0xff0000, K = 0x000000, B = 0x0000ff, G = 0x00ff00 };
+    static const struct {
+        uint8_t stage;
+        uint16_t x, y;
+        uint32_t rgb;
+    } literals[] = {
+        {1, 32, 0, R}, {1, 0, 24, R}, {1, 639, 24, R}, {1, 8, 100, G},
+        {2, 0, 24, B}, {2, 5, 24, R}, {2, 20, 24, R}, {2, 634, 24, K}, {2, 639, 24, R},
+        {3, 14, 24, B}, {3, 15, 24, R},
+        {4, 15, 24, B}, {4, 30, 24, R}, {4, 8, 100, B}, {4, 16, 100, G},
+        {5, 15, 24, B}, {5, 16, 24, K}, {5, 32, 0, R},
+        {6, 48, 5, R}, {6, 0, 199, R},
+        {7, 54, 7, R},
+        {8, 40, 0, R}, {8, 69, 40, R}, {8, 85, 45, R},
+        {9, 96, 11, R}, /* Inference: see the native test. */
+        {10, 592, 64, R}, {10, 597, 64, K}, {10, 597, 65, R}, {10, 0, 65, B},
+        /* 16-line characters: inference, see the native test. */
+        {11, 96, 4, R}, {11, 112, 4, K}, {11, 160, 10, R}, {11, 288, 11, R},
+        {11, 112, 12, R}, {11, 96, 12, K},
+        {12, 0, 0, B}, {12, 40, 0, R}
+    };
+    const size_t count = sizeof(literals) / sizeof(*literals);
+    uint8_t content[MAX_FIXTURE];
+    const size_t size = read_fixture(path, content);
+    gx4000 *native = gx4000_create();
+    CHECK(native != NULL && gx4000_load(native, content, size) == GX4000_OK);
+    CHECK(load_file(core, path));
+    unsigned previous = 0, seen = 0;
+    bool checked[sizeof(literals) / sizeof(*literals)] = {false};
+    for (unsigned interval = 1; interval <= SCROLL_RUNS; ++interval) {
+        run(core, 1);
+        CHECK(gx4000_advance(native, 64u * 312 * 4));
+        const unsigned stage = gx4000_diagnostic_ram(native, SCROLL_STAGE);
+        seen = stage == previous ? seen + 1 : 1;
+        previous = stage;
+        if (seen != 3)
+            continue;
+        for (size_t i = 0; i < count; ++i) {
+            if (literals[i].stage == stage) {
+                expect_host_pixel(stage, literals[i].x, literals[i].y, literals[i].rgb);
+                checked[i] = true;
+            }
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!checked[i]) {
+            fprintf(stderr, "stage %u was not checked\n", (unsigned)literals[i].stage);
+            exit(EXIT_FAILURE);
+        }
+    }
+    core->reset(); /* The last stage left the register set. */
+    run(core, 3);
+    expect_host_pixel(0, 32, 0, R);
+    expect_host_pixel(0, 0, 24, R);
+    expect_host_pixel(0, 15, 24, R);
+    expect_host_pixel(0, 8, 100, G);
+    core->unload_game();
+    gx4000_destroy(native);
+    test_screen_split(core, path, SCROLL_RUNS);
+}
+
 int main(int argc, char **argv)
 {
     const bool is_timing = argc == 5 && strcmp(argv[1], "--timing") == 0;
@@ -564,11 +646,12 @@ int main(int argc, char **argv)
     const bool is_dma_list = argc == 4 && strcmp(argv[1], "--dma-list") == 0;
     const bool is_dma_channels = argc == 4 && strcmp(argv[1], "--dma-channels") == 0;
     const bool is_split = argc == 4 && strcmp(argv[1], "--split") == 0;
+    const bool is_scroll = argc == 4 && strcmp(argv[1], "--scroll") == 0;
     CHECK(is_timing || argc == 4);
     const char *mode = is_timing ? argv[2] : NULL;
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
-    if (is_ay || is_dma || is_dma_list || is_dma_channels || is_split)
+    if (is_ay || is_dma || is_dma_list || is_dma_channels || is_split || is_scroll)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -637,9 +720,13 @@ int main(int argc, char **argv)
         core.deinit();
         puts("timing diagnostic verified input witness, independent progress, completed frames and monotonic cadence");
     } else if (is_split) {
-        test_screen_split(&core, argv[3]);
+        test_screen_split(&core, argv[3], SPLIT_RUNS);
         core.deinit();
         puts("authored ASIC screen split frames match native output through libretro");
+    } else if (is_scroll) {
+        test_scroll(&core, argv[3]);
+        core.deinit();
+        puts("authored ASIC soft scroll pixels and frames verified through libretro");
     } else if (is_ay || is_dma || is_dma_list || is_dma_channels) {
         test_audio(&core, argv[3], is_dma || is_dma_channels ? 4 : is_dma_list ? 20 : AY_RUNS);
         core.deinit();

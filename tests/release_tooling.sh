@@ -21,6 +21,17 @@ failures=''
 rejected=0
 cases=0
 
+# The cases follow VERSION: its value, a form for sed patterns, and the next
+# patch number as a version that disagrees with it.
+version=$(cat "$source_root/VERSION")
+version_re=$(printf '%s\n' "$version" | sed 's/\./\\./g')
+next=${version%.*}.$((${version##*.} + 1))
+
+fail() {
+    failures="$failures
+$1"
+}
+
 fresh_copy() {
     cases=$((cases + 1))
     copy=$work/case$cases
@@ -30,9 +41,15 @@ fresh_copy() {
     done
 }
 
-# edit FILE SED_EXPRESSION: portable in-place edit.
+# edit FILE SED_EXPRESSION: portable in-place edit that must change the file.
 edit() {
-    sed -e "$2" "$1" >"$1.new" && mv "$1.new" "$1"
+    sed -e "$2" "$1" >"$1.new" || return 1
+    if cmp -s "$1" "$1.new"; then
+        printf 'mutation edit matched nothing: %s %s\n' "$1" "$2" >&2
+        rm -f "$1.new"
+        return 1
+    fi
+    mv "$1.new" "$1"
 }
 
 expect_accept() {
@@ -47,7 +64,10 @@ unmutated copy was refused"
 # the refusal must carry MESSAGE, so an unrelated check cannot stand in for it.
 expect_reject() {
     fresh_copy
-    (cd "$copy" && eval "$3")
+    if ! (cd "$copy" && eval "$3"); then
+        fail "mutation edit failed: $1"
+        return 0
+    fi
     if out=$(cd "$copy" && tools/check-consistency.sh 2>&1 >/dev/null); then
         failures="$failures
 mutation survived: $1"
@@ -61,17 +81,23 @@ mutation rejected for another reason: $1 (wanted: $2)"
 
 expect_accept
 
-expect_reject 'VERSION changed alone' 'guide statement disagrees with VERSION (0.9.1)' 'echo 0.9.1 >VERSION'
+# A stale expression must not pass as a mutation.
+fresh_copy
+if (cd "$copy" && edit VERSION 's/absent-from-VERSION/x/' 2>/dev/null); then
+    fail 'edit accepted an expression that matched nothing'
+fi
+
+expect_reject 'VERSION changed alone' "guide statement disagrees with VERSION ($next)" 'echo $next >VERSION'
 expect_reject 'VERSION malformed' 'VERSION must be three dot-separated numbers' 'echo 0.9 >VERSION'
 expect_reject 'VERSION removed' 'VERSION is missing' 'rm VERSION'
-expect_reject 'guide statement changed alone' 'guide statement disagrees with VERSION (0.9.0): geeks4k version' 'edit docs/playtest.md "s/geeks4k version 0.9.0/geeks4k version 0.9.1/"'
-expect_reject 'guide menu title changed alone' 'guide statement disagrees with VERSION (0.9.0)' 'edit docs/playtest.md "s/geeks4k (0.9.0)/geeks4k (0.9.1)/"'
-expect_reject 'core plain literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"0.9.0\",/"'
-expect_reject 'test plain literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"0.9.0\")/"'
+expect_reject 'guide statement changed alone' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version/geeks4k version $next/"'
+expect_reject 'guide menu title changed alone' "guide statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/geeks4k ($version)/geeks4k ($next)/"'
+expect_reject 'core plain literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version\",/"'
+expect_reject 'test plain literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"$version\")/"'
 expect_reject 'cmake definitions deleted' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions.*GEEKS4K_VERSION/d"'
-expect_reject 'core suffixed literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"0.9.0-dev\",/"'
+expect_reject 'core suffixed literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version-dev\",/"'
 expect_reject 'test two-number literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"9.1\")/"'
-expect_reject 'cmake literal values' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/0.9.0-dev/"'
+expect_reject 'cmake literal values' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/$version-dev/"'
 
 # ---- cartridge, guide, script and document sections ----
 
@@ -80,16 +106,19 @@ expect_reject 'guide bullet for an unlisted cartridge' 'guide bullets differ fro
 expect_reject 'guide table cartridge row removed' 'guide file table differs from the archive members' 'edit docs/playtest.md "/^| \`libretro-ay\.cpr\`/d"'
 expect_reject 'guide table NOTICE row removed' 'guide file table differs from the archive members' 'edit docs/playtest.md "/^| \`NOTICE\`/d"'
 expect_reject 'list loses its last name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/ libretro-split\.cpr\"/\"/"'
+expect_reject 'list emptied' 'tools/cartridges.list names no cartridges' 'edit tools/cartridges.list "s/^cartridges=\".*\"\$/cartridges=\"\"/"'
 expect_reject 'list gains a name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/^\(cartridges=\".*\)\"\$/\1 libretro-extra.cpr\"/"'
-expect_reject 'guide count word stale' 'guide does not say: all seven cartridges' 'edit docs/playtest.md "s/all seven/all five/"'
-expect_reject 'README count word stale' 'README.md does not say: seven authored cartridges' 'edit README.md "s/seven authored cartridges/five authored cartridges/"'
+expect_reject 'guide count word stale' 'guide does not say: all eight cartridges' 'edit docs/playtest.md "s/all eight/all five/"'
+expect_reject 'README count word stale' 'README.md does not say: eight authored cartridges' 'edit README.md "s/eight authored cartridges/five authored cartridges/"'
 expect_reject 'stage hard-codes a cartridge path' 'tools/stage-libretro.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/stage-libretro.sh'
 expect_reject 'package hard-codes a cartridge path' 'tools/package-playtest.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/package-playtest.sh'
 expect_reject 'package stops naming a fixed member' 'does not name the archive member THIRD-PARTY-NOTICES.txt' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/THIRD-PARTY-NOTICES\.txt/THIRD-PARTY-NOTICES.TXT/g"'
 expect_reject 'guide loses a required phrase' 'docs/playtest.md lacks the phrase: two-channel spacing' 'edit docs/playtest.md "s/two-channel spacing/two-channel gap/g"'
 expect_reject 'notes lose a required phrase' 'docs/release-notes.md lacks the phrase: two-channel spacing' 'edit docs/release-notes.md "s/two-channel spacing/two-channel gap/g"'
+expect_reject 'guide loses the relock limit' 'docs/playtest.md lacks the phrase: ASIC relock' 'edit docs/playtest.md "s/ASIC relock/relock/g"'
+expect_reject 'notes lose the relock limit' 'docs/release-notes.md lacks the phrase: ASIC relock' 'edit docs/release-notes.md "s/ASIC relock/relock/g"'
 expect_reject 'release notes deleted' 'docs/release-notes.md is missing' 'rm docs/release-notes.md'
-expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version 0\.9\.0/version 0.9.1/"'
+expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version $version_re/version $next/"'
 expect_reject 'runner loses a list name arm' 'has no arm for libretro-dma-list.cpr' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
 expect_reject 'stale outside-the-bundle sentence in the guide' 'docs/playtest.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>docs/playtest.md'
 expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>README.md'
@@ -168,15 +197,10 @@ fixture_dir() {
     done
 }
 
-fail() {
-    failures="$failures
-$1"
-}
-
 # (a) the runner on the real build directory.
 if out=$("$source_root/tools/run-libretro-checks.sh" "$build_dir/libretro_diagnostic" \
         "$build_dir/$core_name" "$build_dir" 2>&1 >/dev/null) &&
-   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 7 cartridges$'; then
+   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 8 cartridges$'; then
     :
 else
     fail 'runner did not pass on the real build directory'
@@ -202,7 +226,7 @@ mkdir "$extra_tree"
 cp -R "$source_root/tools" "$extra_tree/tools"
 edit "$extra_tree/tools/cartridges.list" 's/^\(cartridges=".*\)"$/\1 libretro-extra.cpr"/'
 extra_names=$(. "$extra_tree/tools/cartridges.list"; set -- $cartridges; printf '%s last=%s' "$#" "$(eval "printf '%s' \"\${$#}\"")")
-[ "$extra_names" = '8 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
+[ "$extra_names" = '9 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
 fixture_dir "$work/runner-extra"
 printf 'dummy\n' >"$work/runner-extra/libretro-extra.cpr"
 status=0
@@ -210,6 +234,20 @@ out=$("$extra_tree/tools/run-libretro-checks.sh" "$work/runner-extra/libretro_di
     "$work/runner-extra/$core_name" "$work/runner-extra" 2>&1 >/dev/null) || status=$?
 if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'No libretro check'; then
     fail "unmapped name not refused with status 1 (status $status)"
+fi
+
+# A list with no names must not pass by checking nothing.
+empty_tree=$work/empty-tree
+mkdir "$empty_tree"
+cp -R "$source_root/tools" "$empty_tree/tools"
+edit "$empty_tree/tools/cartridges.list" 's/^cartridges=".*"$/cartridges=""/'
+status=0
+out=$("$empty_tree/tools/run-libretro-checks.sh" "$work/runner-extra/libretro_diagnostic" \
+    "$work/runner-extra/$core_name" "$work/runner-extra" 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'No cartridges to check'; then
+    fail "empty list not refused with status 1 (status $status)"
+elif printf '%s\n' "$out" | grep -q 'libretro checks passed'; then
+    fail 'runner printed success for an empty list'
 fi
 
 # (d) stage: refuse every missing fixture before writing, then accept a complete build.
@@ -236,50 +274,87 @@ else
     fail 'stage refused a complete build'
 fi
 
-# (e) package: run the real script on a temporary git root.
+# (e) Package actual builds from two clean commits with the same VERSION.
+commit_fixture() {
+    git -C "$pkg_root" add -A &&
+        git -C "$pkg_root" -c user.name=test -c user.email=test@example.invalid \
+            -c commit.gpgsign=false commit -q -m "$1"
+}
+
+expect_package_refusal() {
+    status=0
+    out=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$1" "$revision" 2>&1 >/dev/null) || status=$?
+    if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -Fq "$2"; then
+        fail "package refusal for $1 (status $status) did not report $2: $out"
+    elif ! printf '%s\n' "$out" | grep -Fq 'Run tools/build-playtest.sh'; then
+        fail "package refusal for $1 did not explain how to rebuild"
+    fi
+    [ ! -e "$pkg_root/.local" ] || fail "package staged files for $1"
+}
+
 if ! command -v git >/dev/null 2>&1; then
     printf 'package run skipped: git is not available\n'
 else
-    pkg_root=$work/pkg-root
-    mkdir -p "$pkg_root/docs"
-    cp -R "$source_root/tools" "$pkg_root/tools"
-    cp "$source_root/docs/playtest.md" "$pkg_root/docs/playtest.md"
-    cp "$source_root/VERSION" "$pkg_root/VERSION"
-    cp "$source_root/LICENSE" "$source_root/NOTICE" "$source_root/THIRD-PARTY-NOTICES.txt" "$pkg_root/"
-    fixture_dir "$work/pkg-build"
-    if (cd "$pkg_root" && git init -q && git add -A &&
-        git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false \
-            commit -q -m fixture) >/dev/null 2>&1; then
-        revision=$(git -C "$pkg_root" rev-parse HEAD)
-        # A build directory configured for another VERSION is refused before staging.
-        # This runs first because a good run leaves .local behind and dirties the root.
-        fixture_dir "$work/pkg-stale"
-        edit "$work/pkg-stale/playtest-build.txt" 's/^geeks4k .*/geeks4k 0.0.1/'
-        status=0
-        out=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-stale" "$revision" 2>&1 >/dev/null) || status=$?
-        if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'different VERSION'; then
-            fail "package accepted a stale build directory (status $status)"
+    fresh_copy
+    pkg_root=$copy
+    cp "$source_root/.gitignore" "$source_root/LICENSE" "$source_root/NOTICE" \
+        "$source_root/THIRD-PARTY-NOTICES.txt" "$pkg_root/"
+    git -C "$pkg_root" init -q
+    commit_fixture initial
+    PATH="$bin:$PATH" "$pkg_root/tools/build-playtest.sh" "$work/pkg-other"
+    printf '\nSame-version source change for the packaging test.\n' >>"$pkg_root/README.md"
+    if out=$(PATH="$bin:$PATH" "$pkg_root/tools/build-playtest.sh" "$work/pkg-dirty" 2>&1 >/dev/null); then
+        fail 'release builder accepted a dirty source tree'
+    elif ! printf '%s\n' "$out" | grep -Fq 'from a clean Git checkout'; then
+        fail 'release builder did not explain how to rebuild from a dirty source tree'
+    fi
+    [ ! -e "$work/pkg-dirty" ] || fail 'release builder left output from a dirty tree'
+    commit_fixture changed
+    revision=$(git -C "$pkg_root" rev-parse HEAD)
+    PATH="$bin:$PATH" "$pkg_root/tools/build-playtest.sh" "$work/pkg-build"
+
+    expect_package_refusal "$work/pkg-other" 'Build source mismatch'
+    expect_package_refusal "$build_dir" 'Build source identity is unverifiable'
+
+    cp -R "$work/pkg-build" "$work/pkg-invalid"
+    printf 'Source commit %s\n' "$(git -C "$pkg_root" rev-parse HEAD^)" \
+        >"$work/pkg-invalid/playtest-source.txt"
+    expect_package_refusal "$work/pkg-invalid" 'Build source identity is unverifiable'
+
+    cp -R "$work/pkg-build" "$work/pkg-mixed"
+    printf '\nchanged build output\n' >>"$work/pkg-mixed/$core_name"
+    expect_package_refusal "$work/pkg-mixed" 'Build source identity is unverifiable'
+
+    cp -R "$work/pkg-build" "$work/pkg-stale"
+    edit "$work/pkg-stale/playtest-build.txt" 's/^geeks4k .*/geeks4k 0.0.1/'
+    (
+        cd "$work/pkg-stale"
+        # shellcheck disable=SC2086
+        PATH="$bin:$PATH" sha256sum playtest-source.txt playtest-build.txt "$core_name" \
+            libretro_diagnostic $cartridges > playtest-inputs.sha256
+    )
+    expect_package_refusal "$work/pkg-stale" 'different VERSION'
+
+    if bundle=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-build" "$revision" 2>/dev/null); then
+        [ -f "$bundle" ] || fail 'package printed a bundle path that does not exist'
+        [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
+        expected=$(
+            {
+                printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name"
+                for name in $cartridges; do printf '%s\n' "$name"; done
+            } | sort
+        )
+        if ! tar -xOf "$bundle" BUILD.txt | grep -Fxq "Source commit $revision"; then
+            fail "archive does not identify the verified commit"
         fi
-        if bundle=$(PATH="$bin:$PATH" "$pkg_root/tools/package-playtest.sh" "$work/pkg-build" "$revision" 2>/dev/null); then
-            [ -f "$bundle" ] || fail 'package printed a bundle path that does not exist'
-            [ -f "$bundle.sha256" ] || fail 'package left no .sha256 file'
-            expected=$(
-                {
-                    printf '%s\n' BUILD.txt LICENSE NOTICE README.md SHA256SUMS THIRD-PARTY-NOTICES.txt "$core_name"
-                    for name in $cartridges; do printf '%s\n' "$name"; done
-                } | sort
-            )
-            members=$(tar -tf "$bundle" | sort)
-            [ "$members" = "$expected" ] || fail "archive members differ from the list:
+        members=$(tar -tf "$bundle" | sort)
+        [ "$members" = "$expected" ] || fail "archive members differ from the list:
 $members"
-            case "$members" in
-                *timing*) fail 'archive carries the timing cartridge' ;;
-            esac
-        else
-            fail 'package run failed on the temporary root'
-        fi
+        case "$members" in
+            *timing*) fail 'archive carries the timing cartridge' ;;
+        esac
     else
-        printf 'package run skipped: could not create a temporary git repository\n'
+        fail 'package run failed on the temporary root'
     fi
 fi
 

@@ -35,6 +35,7 @@ for name in $cartridges; do
         libretro-dma.cpr) "$diagnostic" --dma "$core" "$directory/$name" >&2 ;;
         libretro-dma-list.cpr) "$diagnostic" --dma-list "$core" "$directory/$name" >&2 ;;
         libretro-dma-channels.cpr) "$diagnostic" --dma-channels "$core" "$directory/$name" >&2 ;;
+        libretro-scroll.cpr) "$diagnostic" --scroll "$core" "$directory/$name" >&2 ;;
         libretro-split.cpr) "$diagnostic" --split "$core" "$directory/$name" >&2 ;;
         *)
             printf 'No libretro check is defined for %s\n' "$name" >&2
@@ -43,6 +44,11 @@ for name in $cartridges; do
     esac
     count=$((count + 1))
 done
+
+if [ "$count" -eq 0 ]; then
+    printf 'No cartridges to check\n' >&2
+    exit 1
+fi
 
 if [ -n "$pair_av" ] || [ -n "$pair_asic" ]; then
     if [ -z "$pair_av" ] || [ -z "$pair_asic" ]; then

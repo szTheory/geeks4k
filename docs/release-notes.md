@@ -1,6 +1,6 @@
 # geeks4k release notes
 
-This is geeks4k version 0.9.0. It is a repository document and is not part of
+This is geeks4k version 0.10.0. It is a repository document and is not part of
 the playtest archive.
 
 ## What this release is
@@ -10,14 +10,13 @@ cartridges only.
 
 ## What changed since the previous prerelease
 
-- Sound lists gain pause with its prescaler, repeat and loop.
-- Three sound DMA channels run in slot order 0, 1, 2, each with its own list
-  and control.
-- The dma-list and dma-channels cartridges are now in the bundle.
+- The soft scroll register at 6804h now shifts the playfield and widens the
+  left border.
+- The scroll cartridge joins the bundle.
 
 ## What the bundle contains
 
-Seven authored cartridges, the core, checksums and notices. The playtest guide
+Eight authored cartridges, the core, checksums and notices. The playtest guide
 lists each file and says what each cartridge shows, so that list is kept in
 one place.
 
@@ -32,6 +31,25 @@ one place.
   according to the corrected revision of the specification. The original
   specification and a 6128 Plus use page 3 for select 7. The GX4000 case rests
   on documentation and not on a measurement.
+
+None of the following soft scroll behaviour was measured on hardware.
+
+- Write timing is an inference from emulator behaviour: bits 0 to 3 are latched
+  once per scan line, bits 4 to 6 act from the next character, and bit 7 is
+  sampled at the start of each line, so a write during a line shows from the
+  next one.
+- Vertical carry: with eight-line characters a sum past the last raster line
+  reads the next character row. For other character heights the core carries
+  above the height and keeps the low three raster bits, which is an inference.
+  It carries at most one character row.
+- Left-edge fill: the pixels shifted in are drawn as border ink. The
+  specification says they hold random data.
+- Split line: both sides of a split take the offsets. How the vertical offset
+  meets a split in the middle of a character row is unresolved between
+  emulators, and this core follows MAME and Caprice32.
+- Relock: scroll stays active with the last value written after an ASIC relock.
+  A partial reading of MAME supports this and the specification question is
+  open.
 
 ## Evidence
 

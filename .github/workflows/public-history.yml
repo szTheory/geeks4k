@@ -12,7 +12,8 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Normal plus sanitized tools/check.sh took 60 s + 91 s on macOS arm64.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -22,8 +23,15 @@ jobs:
       - name: Build and run cartridge diagnostics
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: tools/check.sh
+      - name: Build and run the tests under AddressSanitizer and UBSan
+        if: github.event_name == 'pull_request'
+        env:
+          CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=all -g
+        run: tools/check.sh
       - name: Check the release platform gate
         run: tests/platform_gate.sh
+      - name: Check the public tree guard
+        run: tests/public_tree_gate.sh
 
   # The one check for branch protection to require.
   required:
