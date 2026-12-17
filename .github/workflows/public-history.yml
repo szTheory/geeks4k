@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  private-paths:
+  linux:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -22,3 +22,16 @@ jobs:
       - name: Build and run cartridge diagnostics
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: tools/check.sh
+      - name: Check the release platform gate
+        run: tests/platform_gate.sh
+
+  # The one check for branch protection to require.
+  required:
+    needs: [linux]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          LINUX: ${{ needs.linux.result }}
+        run: test "$LINUX" = success
