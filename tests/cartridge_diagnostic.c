@@ -44,6 +44,7 @@ enum {
     DMA_CHANNELS_WAIT = 100,
     DMA_CHANNELS_PAD = 12,
     DMA_CHANNELS_CAPTURE_TICKS = 4 * PAL_FRAME_TICKS,
+    SCROLL_STAGE = 0x3000,
     READBACK = 0x9000,
     PAD_READBACK = 0x9002,
     PAD2_READBACK = 0x9003,
@@ -545,6 +546,73 @@ static void append_nops(fixture *code, unsigned count)
     const uint8_t nop = 0x00;
     for (unsigned i = 0; i < count; ++i)
         append(code, &nop, 1);
+}
+
+/* A stage writes its registers, then its number, then holds for four frames. */
+static void scroll_show(fixture *code, uint8_t stage)
+{
+    store_byte(code, SCROLL_STAGE, stage);
+    wait_vsync_edges(code, 4);
+}
+
+/* The soft scroll scene. Mode 2, so one bit is one pixel. Expected pixels are
+ * calculated from these addresses: C000h + raster * 800h + character * 2 + byte. */
+static fixture make_scroll_cartridge(void)
+{
+    fixture code = {0};
+    static const uint8_t zeros[256] = {0};
+    const uint8_t start[] = {0xf3, 0xc3, 0x00, 0x01}; /* DI; JP &0100 */
+    append(&code, start, sizeof(start));
+    append(&code, zeros, 0x38 - code.size);
+    const uint8_t handler[] = {0xfb, 0xed, 0x4d}; /* EI; RETI */
+    append(&code, handler, sizeof(handler));
+    append(&code, zeros, 0x100 - code.size);
+    const uint8_t initial[] = {0x31, 0x00, 0xc0, 0xed, 0x56}; /* SP=&C000; IM 1 */
+    append(&code, initial, sizeof(initial));
+
+    map_asic(&code);
+    out_byte(&code, 0x7f, 0x82);     /* Mode 2 */
+    store_byte(&code, 0x6402, 0xf0); /* Pen 1 bright red */
+    store_byte(&code, 0x6420, 0x0f); /* Border blue */
+    store_byte(&code, 0x6421, 0x00);
+    store_byte(&code, 0x6422, 0x00); /* Sprite pen 1 green */
+    store_byte(&code, 0x6423, 0x0f);
+    for (unsigned texel = 0; texel < 16; ++texel) /* Sprite 0, one line */
+        store_byte(&code, (uint16_t)(0x4000 + texel), 1);
+    store_byte(&code, 0x6000, 8);
+    store_byte(&code, 0x6002, 100);
+    store_byte(&code, 0x6004, 5);
+
+    for (unsigned r = 0; r < 8; ++r) {
+        const uint8_t dot = (uint8_t)(0x80 >> r);
+        store_byte(&code, (uint16_t)(0xc004 + r * 0x800), dot); /* (32+r, r) */
+        store_byte(&code, (uint16_t)(0xc056 + r * 0x800), dot); /* (48+r, 8+r) */
+    }
+    store_byte(&code, 0xc0f0, 0x80); /* (0, 24) */
+    store_byte(&code, 0xc0f1, 0x01); /* (15, 24) */
+    store_byte(&code, 0xc13f, 0x21); /* (634, 24) and (639, 24) */
+    store_byte(&code, 0xd7d0, 0x80); /* Row 25, raster 2: below the window */
+
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+    crtc_write(&code, 4, 38);
+    crtc_write(&code, 7, 30);
+    crtc_write(&code, 9, 7);
+    crtc_write(&code, 12, 0x30);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    wait_vsync_edges(&code, 2);
+
+    scroll_show(&code, 1);
+    store_byte(&code, 0x6804, 0x05);
+    scroll_show(&code, 2);
+    store_byte(&code, 0x6804, 0x0f);
+    scroll_show(&code, 3);
+
+    const uint8_t stop[] = {0xf3, 0x76}; /* DI; HALT */
+    append(&code, stop, sizeof(stop));
+    return wrap_cartridge(&code, 0);
 }
 
 static void store_words(fixture *code, uint16_t address, const uint16_t *words, size_t count)
@@ -2810,6 +2878,92 @@ static void split_native_test(const char *path)
     puts("authored ASIC screen split, buffer switch and ordinary removal verified");
 }
 
+enum {
+    SCROLL_FRAME_BYTES = GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT,
+    SCROLL_R = 0xff0000,
+    SCROLL_K = 0x000000,
+    SCROLL_B = 0x0000ff,
+    SCROLL_G = 0x00ff00
+};
+
+static void expect_rgb(const gx4000_frame *frame, unsigned x, unsigned y, unsigned rgb)
+{
+    expect_pixel(frame, x, y, (uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb);
+}
+
+/* Returns a frame drawn entirely with the given stage. */
+static void scroll_stage(gx4000 *machine, unsigned stage, gx4000_frame *frame)
+{
+    for (unsigned i = 0; i < 16 && gx4000_diagnostic_ram(machine, SCROLL_STAGE) != stage; ++i)
+        CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+    CHECK(gx4000_diagnostic_ram(machine, SCROLL_STAGE) == stage);
+    CHECK(gx4000_advance(machine, 2 * PAL_FRAME_TICKS));
+    CHECK(gx4000_diagnostic_ram(machine, SCROLL_STAGE) == stage);
+    CHECK(gx4000_get_frame(machine, frame));
+}
+
+/* Every line but the sprite's: h border pixels, then the base frame moved right. */
+static void expect_shifted(const gx4000_frame *frame, const uint8_t *base, unsigned h)
+{
+    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y) {
+        if (y == 100)
+            continue;
+        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x) {
+            const uint8_t *from = base + y * GX4000_RGB_STRIDE + (x < h ? 0 : x - h) * 3;
+            const unsigned rgb = x < h ? (unsigned)SCROLL_B
+                                       : (unsigned)from[0] << 16 | (unsigned)from[1] << 8 | from[2];
+            expect_rgb(frame, x, y, rgb);
+        }
+    }
+}
+
+static void scroll_native_test(const char *path)
+{
+    const fixture image = read_fixture(path);
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    static uint8_t base[SCROLL_FRAME_BYTES];
+
+    scroll_stage(machine, 1, &frame); /* Never written */
+    expect_rgb(&frame, 32, 0, SCROLL_R);
+    expect_rgb(&frame, 0, 24, SCROLL_R);
+    expect_rgb(&frame, 15, 24, SCROLL_R);
+    expect_rgb(&frame, 634, 24, SCROLL_R);
+    expect_rgb(&frame, 639, 24, SCROLL_R);
+    expect_rgb(&frame, 7, 100, SCROLL_K);
+    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_rgb(&frame, 23, 100, SCROLL_G);
+    expect_rgb(&frame, 24, 100, SCROLL_K);
+    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y)
+        memcpy(base + y * GX4000_RGB_STRIDE, frame.rgb + y * frame.stride, GX4000_RGB_STRIDE);
+
+    scroll_stage(machine, 2, &frame); /* 05h */
+    expect_rgb(&frame, 0, 24, SCROLL_B);
+    expect_rgb(&frame, 4, 24, SCROLL_B);
+    expect_rgb(&frame, 5, 24, SCROLL_R);
+    expect_rgb(&frame, 15, 24, SCROLL_K);
+    expect_rgb(&frame, 20, 24, SCROLL_R);
+    expect_rgb(&frame, 634, 24, SCROLL_K);
+    expect_rgb(&frame, 639, 24, SCROLL_R);
+    expect_rgb(&frame, 0, 25, SCROLL_B);
+    expect_rgb(&frame, 37, 0, SCROLL_R);
+    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_rgb(&frame, 23, 100, SCROLL_G);
+    expect_shifted(&frame, base, 5);
+
+    scroll_stage(machine, 3, &frame); /* 0Fh */
+    expect_rgb(&frame, 0, 24, SCROLL_B);
+    expect_rgb(&frame, 14, 24, SCROLL_B);
+    expect_rgb(&frame, 15, 24, SCROLL_R);
+    expect_rgb(&frame, 16, 24, SCROLL_K);
+    expect_rgb(&frame, 30, 24, SCROLL_R);
+    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_shifted(&frame, base, 15);
+
+    gx4000_destroy(machine);
+    puts("authored ASIC soft scroll verified");
+}
+
 /* Upper ROM select: the guest writes each value to port DFxx and copies the
  * byte at C000h to a log. Banks 1 to 8 and 31 carry their number as a tag. */
 enum {
@@ -2956,6 +3110,15 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "split") == 0) {
         split_native_test(argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "emit-scroll") == 0) {
+        const fixture image = make_scroll_cartridge();
+        emit(&image, argv[2]);
+        return EXIT_SUCCESS;
+    }
+    if (argc == 3 && strcmp(argv[1], "scroll") == 0) {
+        scroll_native_test(argv[2]);
         return EXIT_SUCCESS;
     }
     if (argc == 3 && strcmp(argv[1], "emit-dma") == 0) {
