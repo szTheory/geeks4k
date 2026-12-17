@@ -1,16 +1,17 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.11.0, an experimental libretro core. With the
+This bundle is geeks4k version 0.12.0, an experimental libretro core. With the
 core and a cartridge loaded, the bottom left of RetroArch's menu should show
-`geeks4k (0.11.0)` after RetroArch's own version. The bundle includes a core
+`geeks4k (0.12.0)` after RetroArch's own version. The bundle includes a core
 info file, and with it installed RetroArch names the core
 `Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64 with GLIBC 2.14 or newer.
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
-RetroArch on a Steam Deck. These 0.11.0 files have not been run on a Steam
-Deck. Before handoff they are loaded in RetroArch 1.22.2 on a virtual display,
-which shows nothing about speed, sound output or controllers. The Steam Deck
-steps below have not been tried with these files.
+RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.12.0 files
+have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
+1.22.2 on a virtual display, which shows nothing about speed, sound output or
+controllers. The Steam Deck steps below have not been tried with these files.
 
 ## Install on Steam Deck
 
@@ -61,10 +62,13 @@ the core info file and the cartridges.
 
 ## Try the authored cartridges
 
-- `libretro-av.cpr` draws a red pixel at the upper left and produces a
-  steady tone. Reset or quit and reload to try the cold start again.
-- `libretro-asic.cpr` fills the screen bright red with a tiny green sprite
-  near the upper left and a few blue pixels. While Left is held the green
+Each picture now has a border around the 640x200 screen area, and the positions
+below are within that area.
+
+- `libretro-av.cpr` draws a red pixel at the upper left of the screen area and
+  produces a steady tone. Reset or quit and reload to try the cold start again.
+- `libretro-asic.cpr` fills the screen area bright red with a tiny green sprite
+  near its upper left and a few blue pixels. While Left is held the green
   sprite jumps a short way to the right, which is what this test expects. B and
   A light separate green pixels for each connected pad. Start on port one
   lights the console Pause marker. View at full screen to see these.
@@ -91,29 +95,30 @@ the core info file and the cartridges.
   the others play and restarts it. After the last list stops the output stays
   at a constant level. It is for checking independent control of three
   channels in the headless test.
-- `libretro-dma-irq.cpr` is silent. It takes sound list interrupts on all
-  three channels and draws 23 character rows of red dot patterns in two narrow
-  columns at the upper left. Some rows are written by interrupt handlers and
-  others by the main program at checkpoints, and each row records which of them
-  wrote it and what the control register read. Rows are 8 lines tall and touch
-  each other, so identical neighbouring rows look like one block, and the right
-  column has gaps where the register read zero. It passes if the left column
-  reaches from the top of the picture to a little above the bottom edge and
-  stays, with no input needed. A black screen, or columns that stop well short,
-  is a failure. This shows that the run finished. The headless test checks the
-  individual records.
+- `libretro-dma-irq.cpr` is silent. It takes sound list interrupts on all three
+  channels and draws 23 character rows of red dot patterns in two narrow
+  columns at the upper left of the screen area. Some rows are written by
+  interrupt handlers and others by the main program at checkpoints, and each
+  row records which of them wrote it and what the control register read. Rows
+  are 8 lines tall and touch each other, so identical neighbouring rows look
+  like one block, and the right column has gaps where the register read zero.
+  It passes if the left column reaches from the top of the screen area to a
+  little above its bottom edge and stays, with no input needed. A black screen,
+  or columns that stop well short, is a failure. This shows that the run
+  finished. The headless test checks the individual records.
 - `libretro-scroll.cpr` is silent. In about a second it steps the soft scroll
   register through horizontal, vertical and border settings, two screen splits
   and a briefly narrower screen with taller characters, with red dots jumping
-  around a black screen with a blue strip at the left and a small green sprite
-  that stays put. While the screen is narrower, blue also shows as a wide band on
-  the right and a thin one at the bottom. It ends with the offsets and the
+  around a black screen area with a blue strip at its left and a small green
+  sprite that stays put. The blue border surrounds the whole screen area. While
+  the screen is narrower, blue also shows as a wide band on the right of the
+  screen area and a thin one at its bottom. It ends with the offsets and the
   left border strip held. This description comes from the cartridge source and
   headless tests, and with these files nobody has checked it by eye on a
   physical display.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near
-  the upper left, plus single red dots. After about 0.2 seconds the same shape
-  sits toward the right and stays there.
+  the upper left of the screen area, plus single red dots. After about 0.2
+  seconds the same shape sits toward the right and stays there.
 
 Restart starts a cartridge again, so the AY and DMA start sounds should play
 again. These sound descriptions come from the cartridge sources and the
@@ -148,7 +153,7 @@ nominal FPS, input schedule, and monotonic timestamps.
 advances 312 lines per call and the fixture uses a 320-line raster. Expect
 40 run calls, 40 video submissions, 39 completed guest frames, and one
 submission that repeats a completed frame. The on-screen progress count rises
-from 0 to 37 in that interval because the video reflects two fewer samples at
+from 0 to 38 in that interval because the video reflects one fewer sample at
 run 48. The final frame shows 39 with Fire 1 released. Display presentation
 is unavailable in the headless runner.
 
@@ -223,19 +228,37 @@ exact build.
 
 ## Changes since the previous playtest bundle
 
-- A sound list INT now interrupts the Z80 for its channel, with pending bits and
-  clearing at 6C0Fh.
-- The sound DMA interrupt cartridge is in the bundle.
-- The bundle now includes `geeks4k_libretro.info`, so RetroArch can show the
-  core's name. The file also declares the `cpr` extension.
+- The picture is now a fixed 768x272 canvas with border, at aspect 177:136.
+- The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
+- A screen blanked after the first picture now shows border colour.
+- Native frames are now 768x272 with a stride of 2304.
 
 ## Limits
 
+- The picture is a fixed 768x272 canvas, mode 2 dots by scan lines, at aspect
+  177:136. Earlier builds showed a cropped 640x200 picture at 4:3.
+- The picture is placed by the guest's HSYNC and VSYNC, which follow its R2 and
+  R7 registers, so border and up to 232 lines of screen are visible.
+- The 640x200 screen area is smaller on screen. On the Deck's 1280x800 display,
+  by calculation at fit, it is about 868x588 instead of about 1067x800. By the
+  same calculation, assuming RetroArch fits by height at the core aspect, which
+  has not been measured, integer scaling falls from 4x to 2x, since 3x needs
+  816 lines.
+- Native consumers of `gx4000_frame` now read width 768, height 272 and stride
+  2304. The functions are unchanged.
+- After the first picture, a screen blanked with R1 or R6 zero shows border
+  colour instead of holding the last picture.
+- A picture can take a few frames to settle after a sync change.
+
+Picture placement follows documents and emulator source, and placement was not
+measured on hardware. Not modelled: R8 display skew, blanking, interlace,
+monitor roll and sync loss, and half-character HSYNC shifts.
+
 The experimental build covers part of the stock console: a nominal PAL
-raster, a cropped 640×200 picture without overscan, AY tones with noise and volume envelopes and gate array CPU wait
-states. Sound DMA runs all three channels in the order 0, 1, 2, without
-contention, each with load, pause with its prescaler, repeat, loop, no-op and
-stop. The dma, dma-list and dma-channels cartridges in this bundle, plus a direct
+raster, a 768x272 picture with border, AY tones with noise and volume
+envelopes and gate array CPU wait states. Sound DMA runs all three channels in
+the order 0, 1, 2, without contention, each with load, pause with its
+prescaler, repeat, loop, no-op and stop. The dma, dma-list and dma-channels cartridges in this bundle, plus a direct
 device test in the source tree, cover pause, repeat, start, stop, restart,
 status, the slot order and the per-channel state. Sound DMA timing
 follows the Arnold V specification 1.4 and line counts reported from a real
