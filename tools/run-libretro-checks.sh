@@ -45,6 +45,11 @@ for name in $cartridges; do
     count=$((count + 1))
 done
 
+if [ "$count" -eq 0 ]; then
+    printf 'No cartridges to check\n' >&2
+    exit 1
+fi
+
 if [ -n "$pair_av" ] || [ -n "$pair_asic" ]; then
     if [ -z "$pair_av" ] || [ -z "$pair_asic" ]; then
         printf 'The av and asic cartridges are checked together; list both or neither\n' >&2

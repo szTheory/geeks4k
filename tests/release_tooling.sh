@@ -106,6 +106,7 @@ expect_reject 'guide bullet for an unlisted cartridge' 'guide bullets differ fro
 expect_reject 'guide table cartridge row removed' 'guide file table differs from the archive members' 'edit docs/playtest.md "/^| \`libretro-ay\.cpr\`/d"'
 expect_reject 'guide table NOTICE row removed' 'guide file table differs from the archive members' 'edit docs/playtest.md "/^| \`NOTICE\`/d"'
 expect_reject 'list loses its last name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/ libretro-split\.cpr\"/\"/"'
+expect_reject 'list emptied' 'tools/cartridges.list names no cartridges' 'edit tools/cartridges.list "s/^cartridges=\".*\"\$/cartridges=\"\"/"'
 expect_reject 'list gains a name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/^\(cartridges=\".*\)\"\$/\1 libretro-extra.cpr\"/"'
 expect_reject 'guide count word stale' 'guide does not say: all eight cartridges' 'edit docs/playtest.md "s/all eight/all five/"'
 expect_reject 'README count word stale' 'README.md does not say: eight authored cartridges' 'edit README.md "s/eight authored cartridges/five authored cartridges/"'
@@ -231,6 +232,20 @@ out=$("$extra_tree/tools/run-libretro-checks.sh" "$work/runner-extra/libretro_di
     "$work/runner-extra/$core_name" "$work/runner-extra" 2>&1 >/dev/null) || status=$?
 if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'No libretro check'; then
     fail "unmapped name not refused with status 1 (status $status)"
+fi
+
+# A list with no names must not pass by checking nothing.
+empty_tree=$work/empty-tree
+mkdir "$empty_tree"
+cp -R "$source_root/tools" "$empty_tree/tools"
+edit "$empty_tree/tools/cartridges.list" 's/^cartridges=".*"$/cartridges=""/'
+status=0
+out=$("$empty_tree/tools/run-libretro-checks.sh" "$work/runner-extra/libretro_diagnostic" \
+    "$work/runner-extra/$core_name" "$work/runner-extra" 2>&1 >/dev/null) || status=$?
+if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'No cartridges to check'; then
+    fail "empty list not refused with status 1 (status $status)"
+elif printf '%s\n' "$out" | grep -q 'libretro checks passed'; then
+    fail 'runner printed success for an empty list'
 fi
 
 # (d) stage: refuse every missing fixture before writing, then accept a complete build.

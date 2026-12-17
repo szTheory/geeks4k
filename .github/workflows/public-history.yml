@@ -24,6 +24,8 @@ jobs:
         run: tools/check.sh
       - name: Check the release platform gate
         run: tests/platform_gate.sh
+      - name: Check the public tree guard
+        run: tests/public_tree_gate.sh
 
   # The one check for branch protection to require.
   required:
