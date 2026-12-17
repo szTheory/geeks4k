@@ -115,6 +115,8 @@ expect_reject 'package hard-codes a cartridge path' 'tools/package-playtest.sh h
 expect_reject 'package stops naming a fixed member' 'does not name the archive member THIRD-PARTY-NOTICES.txt' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/THIRD-PARTY-NOTICES\.txt/THIRD-PARTY-NOTICES.TXT/g"'
 expect_reject 'guide loses a required phrase' 'docs/playtest.md lacks the phrase: two-channel spacing' 'edit docs/playtest.md "s/two-channel spacing/two-channel gap/g"'
 expect_reject 'notes lose a required phrase' 'docs/release-notes.md lacks the phrase: two-channel spacing' 'edit docs/release-notes.md "s/two-channel spacing/two-channel gap/g"'
+expect_reject 'guide loses the relock limit' 'docs/playtest.md lacks the phrase: ASIC relock' 'edit docs/playtest.md "s/ASIC relock/relock/g"'
+expect_reject 'notes lose the relock limit' 'docs/release-notes.md lacks the phrase: ASIC relock' 'edit docs/release-notes.md "s/ASIC relock/relock/g"'
 expect_reject 'release notes deleted' 'docs/release-notes.md is missing' 'rm docs/release-notes.md'
 expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version $version_re/version $next/"'
 expect_reject 'runner loses a list name arm' 'has no arm for libretro-dma-list.cpr' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
