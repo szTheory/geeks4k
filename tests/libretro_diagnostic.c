@@ -561,12 +561,13 @@ static void test_screen_split(const retro_core *core, const char *path, unsigned
     gx4000_destroy(native);
 }
 
-static void expect_host_pixel(unsigned x, unsigned y, uint32_t rgb)
+/* The stage only labels a failure. Stage 0 is the frame after reset. */
+static void expect_host_pixel(unsigned stage, unsigned x, unsigned y, uint32_t rgb)
 {
     const uint32_t got = host.pixels[y * WIDTH + x];
     if (got != rgb) {
-        fprintf(stderr, "pixel (%u,%u) got %06" PRIx32 ", expected %06" PRIx32 "\n",
-                x, y, got, rgb);
+        fprintf(stderr, "stage %u: pixel (%u,%u) got %06" PRIx32 ", expected %06" PRIx32 "\n",
+                stage, x, y, got, rgb);
         exit(EXIT_FAILURE);
     }
 }
@@ -604,7 +605,7 @@ static void test_scroll(const retro_core *core, const char *path)
     CHECK(native != NULL && gx4000_load(native, content, size) == GX4000_OK);
     CHECK(load_file(core, path));
     unsigned previous = 0, seen = 0;
-    size_t checked = 0;
+    bool checked[sizeof(literals) / sizeof(*literals)] = {false};
     for (unsigned interval = 1; interval <= SCROLL_RUNS; ++interval) {
         run(core, 1);
         CHECK(gx4000_advance(native, 64u * 312 * 4));
@@ -615,18 +616,23 @@ static void test_scroll(const retro_core *core, const char *path)
             continue;
         for (size_t i = 0; i < count; ++i) {
             if (literals[i].stage == stage) {
-                expect_host_pixel(literals[i].x, literals[i].y, literals[i].rgb);
-                ++checked;
+                expect_host_pixel(stage, literals[i].x, literals[i].y, literals[i].rgb);
+                checked[i] = true;
             }
         }
     }
-    CHECK(checked == count);
+    for (size_t i = 0; i < count; ++i) {
+        if (!checked[i]) {
+            fprintf(stderr, "stage %u was not checked\n", (unsigned)literals[i].stage);
+            exit(EXIT_FAILURE);
+        }
+    }
     core->reset(); /* The last stage left the register set. */
     run(core, 3);
-    expect_host_pixel(32, 0, R);
-    expect_host_pixel(0, 24, R);
-    expect_host_pixel(15, 24, R);
-    expect_host_pixel(8, 100, G);
+    expect_host_pixel(0, 32, 0, R);
+    expect_host_pixel(0, 0, 24, R);
+    expect_host_pixel(0, 15, 24, R);
+    expect_host_pixel(0, 8, 100, G);
     core->unload_game();
     gx4000_destroy(native);
     test_screen_split(core, path, SCROLL_RUNS);
