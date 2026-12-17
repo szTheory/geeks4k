@@ -1,5 +1,6 @@
-/* Picture placement, border, sprite clipping and frame cadence cases. Each
- * expected value follows from PIC-02 to PIC-06 by the derivation beside it. */
+/* Picture placement, border, sprite clipping, frame cadence, arming and replay
+ * cases. Each expected value follows from PIC-02 to PIC-06 or HOST-02 by the
+ * derivation beside it. */
 #include "diagnostic.h"
 #include "fixture.h"
 
@@ -7,7 +8,10 @@
 
 enum {
     PERIOD_TICKS = 256,
-    FRAME_DEADLINE = 16 * 352 * PERIOD_TICKS
+    FORCED_TICKS = 352 * PERIOD_TICKS,
+    FRAME_DEADLINE = 16 * FORCED_TICKS,
+    STAGE = 0x3000,
+    REPLAY_FRAMES = 8
 };
 
 typedef struct {
@@ -258,6 +262,303 @@ static void sprite_test(void)
     gx4000_destroy(machine);
 }
 
+/* The first y above 0 in column 384 that is red under a row that is not. */
+static unsigned top_edge(const gx4000_frame *frame)
+{
+    for (unsigned y = 1; y < frame->height; ++y)
+        if (is_colour(frame, 384, y, red) && !is_colour(frame, 384, y - 1, red))
+            return y;
+    CHECK(false);
+    return 0;
+}
+
+static unsigned first_red_row(const gx4000_frame *frame)
+{
+    for (unsigned y = 0; y < frame->height; ++y)
+        if (is_colour(frame, 384, y, red))
+            return y;
+    CHECK(false);
+    return 0;
+}
+
+/* A frame holds what was drawn since the previous retrace, and forced retraces
+ * are 352 lines apart. When the previous forced retrace fell on CRTC line O,
+ * before column R2, row(line 0) = F - O - 33, F being the guest frame height in
+ * lines; this is the PIC-02 rule that the k-th HSYNC start after the origin
+ * begins row k - 33. CRTC line 0 starts 244 ticks after reset in this builder
+ * (DI and five 9 us port writes, then the R0 write that makes a line 64 us
+ * long), so a retrace at n * 90112 ticks (n * 352 lines) lands on line
+ * (n * 352 - 1) mod F at column 3. */
+static void period_test(void)
+{
+    gx4000_frame frame;
+
+    /* 36 * 8 + 7 = 295 lines, the shortest accepted period. y = L + 22, so the
+     * display is rows 22..221. The retrace that ends the frame comes as line
+     * V + 2 starts, 295 lines after the one that began it, when 297 HSYNCs have
+     * been counted: row 264 holds only the 18 characters after that last
+     * HSYNC, of which 14..17 are on the canvas (x 0..63). Rows below it are
+     * never reached and stay black. */
+    timing t = standard;
+    t.r4 = 35;
+    t.r5 = 7;
+    fixture image = make_picture_cartridge(t);
+    gx4000 *machine = boot(&image);
+    const uint64_t first = wait_frame(machine, 1, &frame);
+    const uint64_t second = wait_frame(machine, 2, &frame);
+    expect_colour(&frame, 767, 263, blue);
+    expect_colour(&frame, 63, 264, blue);
+    expect_colour(&frame, 64, 264, black);
+    for (unsigned y = 0; y < frame.height; ++y)
+        for (unsigned x = 0; x < frame.width; ++x) {
+            const bool unreached = y > 264 || (y == 264 && x >= 64);
+            const bool display = inside((rectangle){64, 704, 22, 222}, x, y);
+            expect_colour(&frame, x, y, unreached ? black : display ? red : blue);
+        }
+    CHECK(second - first == 295 * PERIOD_TICKS);
+    CHECK(wait_frame(machine, 3, &frame) - second == 295 * PERIOD_TICKS);
+    gx4000_destroy(machine);
+
+    /* 294 lines is too early to accept, so the retrace is forced. */
+    t.r5 = 6;
+    image = make_picture_cartridge(t);
+    machine = boot(&image);
+    const uint64_t accepted = wait_frame(machine, 1, &frame);
+    CHECK(wait_frame(machine, 2, &frame) - accepted == FORCED_TICKS);
+    gx4000_destroy(machine);
+
+    /* 44 * 8 = 352 lines: the VSYNC is accepted on the tick a retrace would be
+     * forced. Every frame keeps the VSYNC line 240 as origin, y = L + 79. */
+    t.r4 = 43;
+    t.r5 = 0;
+    image = make_picture_cartridge(t);
+    machine = boot(&image);
+    uint64_t previous = wait_frame(machine, 1, &frame);
+    for (unsigned n = 2; n <= 4; ++n) {
+        const uint64_t tick = wait_frame(machine, n, &frame);
+        CHECK(tick - previous == FORCED_TICKS);
+        CHECK(first_red_row(&frame) == 79);
+        previous = tick;
+    }
+    gx4000_destroy(machine);
+
+    /* F = 353. The first retrace is the accepted VSYNC, not a forced one, and
+     * the forced ones follow it at 352-line steps (ticks 152308, 242420,
+     * 332532), all at column 0. The origins before frames 3, 4 and 5 are lines
+     * 241, 240 and 239, giving rows 353 - O - 33 = 79, 80 and 81. */
+    t.r5 = 1;
+    image = make_picture_cartridge(t);
+    machine = boot(&image);
+    for (unsigned n = 3; n <= 5; ++n) {
+        wait_frame(machine, n, &frame);
+        CHECK(first_red_row(&frame) == 79 + (n - 3));
+    }
+    gx4000_destroy(machine);
+}
+
+static void vsync_test(void)
+{
+    gx4000_frame frame;
+
+    /* 3 lines of VSYNC are enough: one frame per 312-line guest frame. */
+    timing t = standard;
+    t.r3 = 0x3e;
+    fixture image = make_picture_cartridge(t);
+    gx4000 *machine = boot(&image);
+    const uint64_t first = wait_frame(machine, 1, &frame);
+    const uint64_t second = wait_frame(machine, 2, &frame);
+    expect_rectangle(&frame, (rectangle){64, 704, 39, 239});
+    CHECK(second - first == 312 * PERIOD_TICKS);
+    gx4000_destroy(machine);
+
+    /* 2 lines are not, and R7 = 127 gives no VSYNC at all, so every frame is
+     * forced. F = 312: the origins before frames 2, 3 and 4 are lines
+     * (n * 352 - 1) mod 312 = 39, 79 and 119, giving rows 312 - O - 33 = 240,
+     * 200 and 160, each 40 (352 - 312) less than the last. The rows above hold
+     * the tail of the area drawn from the previous guest frame, row 0
+     * included, so the edge is searched for. */
+    static const unsigned edges[] = {240, 200, 160};
+    timing missing[2] = {standard, standard};
+    missing[0].r3 = 0x2e;
+    missing[1].r7 = 127;
+    for (unsigned i = 0; i < 2; ++i) {
+        image = make_picture_cartridge(missing[i]);
+        machine = boot(&image);
+        for (unsigned n = 1; n <= 4; ++n) {
+            CHECK(wait_frame(machine, n, &frame) == n * (uint64_t)FORCED_TICKS);
+            if (n > 1)
+                CHECK(top_edge(&frame) == edges[n - 2]);
+        }
+        gx4000_destroy(machine);
+    }
+}
+
+/* R2 = 100 is past R0 = 63, so there is no HSYNC once the registers are set.
+ * No row is ever reached and every frame is black. */
+static void hsync_test(void)
+{
+    timing t = standard;
+    t.r2 = 100;
+    const fixture image = make_picture_cartridge(t);
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    for (unsigned n = 1; n <= 4; ++n) {
+        wait_frame(machine, n, &frame);
+        expect_all(&frame, black);
+    }
+    gx4000_destroy(machine);
+}
+
+static void enter_stage(fixture *code, uint8_t stage)
+{
+    store_byte(code, STAGE, stage);
+    wait_vsync_edges(code, 4);
+}
+
+/* Standard sync throughout, with R1 = 0 until stage 2. */
+static fixture make_arming_cartridge(void)
+{
+    fixture code = {0};
+    timing t = standard;
+    t.r1 = 0;
+    picture_start(&code);
+    picture_timing(&code, &t);
+    wait_vsync_edges(&code, 2);
+    enter_stage(&code, 1);
+    crtc_write(&code, 1, 40);
+    enter_stage(&code, 2);
+    crtc_write(&code, 1, 0);
+    enter_stage(&code, 3);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 0);
+    enter_stage(&code, 4);
+    crtc_write(&code, 6, 25);
+    crtc_write(&code, 2, 100);
+    enter_stage(&code, 5);
+    return finish(&code);
+}
+
+/* Wait for the guest to reach the stage, then two frames more, so that the
+ * published picture was drawn wholly with its registers. */
+static void reach_stage(gx4000 *machine, uint8_t stage)
+{
+    while (gx4000_diagnostic_ram(machine, STAGE) != stage) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+    }
+    CHECK(gx4000_advance(machine, 2 * PAL_FRAME_TICKS));
+}
+
+/* PIC-05. */
+static void arming_test(void)
+{
+    const fixture image = make_arming_cartridge();
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+
+    reach_stage(machine, 1);
+    CHECK(!gx4000_get_frame(machine, &frame));
+
+    reach_stage(machine, 2);
+    CHECK(gx4000_get_frame(machine, &frame));
+    expect_rectangle(&frame, (rectangle){64, 704, 39, 239});
+    uint64_t number = frame.number;
+
+    /* R1 = 0, then R6 = 0: frames go on, showing border. */
+    for (uint8_t stage = 3; stage <= 4; ++stage) {
+        reach_stage(machine, stage);
+        CHECK(gx4000_get_frame(machine, &frame));
+        expect_all(&frame, blue);
+        CHECK(frame.number > number);
+        number = frame.number;
+    }
+
+    /* Without HSYNC nothing is drawn, and the last picture does not remain. */
+    reach_stage(machine, 5);
+    CHECK(gx4000_get_frame(machine, &frame));
+    expect_all(&frame, black);
+    CHECK(frame.number > number);
+
+    CHECK(gx4000_reset(machine));
+    CHECK(!gx4000_get_frame(machine, &frame));
+    CHECK(gx4000_advance(machine, 3 * PAL_FRAME_TICKS));
+    CHECK(!gx4000_get_frame(machine, &frame));
+    gx4000_destroy(machine);
+}
+
+typedef struct {
+    uint64_t number, tick;
+    unsigned width, height;
+    uint8_t rgb[GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT];
+} recorded_frame;
+
+static void expect_record(const gx4000_frame *frame, uint64_t tick,
+                          const recorded_frame *record)
+{
+    CHECK(frame->number == record->number && tick == record->tick);
+    CHECK(frame->width == record->width && frame->height == record->height);
+    for (unsigned y = 0; y < frame->height; ++y)
+        CHECK(memcmp(frame->rgb + y * frame->stride,
+                     record->rgb + y * frame->width * 3, frame->width * 3) == 0);
+}
+
+/* HOST-02: the same cartridge gives the same frames on the same ticks, on a
+ * second machine and after a reset. */
+static void replay_test(void)
+{
+    const fixture image = make_sprite_cartridge();
+    gx4000 *machine = boot(&image);
+    gx4000 *other = boot(&image);
+    recorded_frame *records = calloc(REPLAY_FRAMES, sizeof(*records));
+    CHECK(records != NULL);
+    gx4000_frame frame;
+
+    for (unsigned n = 1; n <= REPLAY_FRAMES; ++n) {
+        recorded_frame *record = &records[n - 1];
+        record->tick = wait_frame(machine, n, &frame);
+        if (n == 1) {
+            expect_all(&frame, black);
+            CHECK(frame.width == 768 && frame.height == 272);
+        }
+        CHECK(frame.width <= GX4000_VIDEO_WIDTH && frame.height <= GX4000_VIDEO_HEIGHT);
+        record->number = frame.number;
+        record->width = frame.width;
+        record->height = frame.height;
+        for (unsigned y = 0; y < frame.height; ++y)
+            memcpy(record->rgb + y * frame.width * 3, frame.rgb + y * frame.stride,
+                   frame.width * 3);
+        const uint64_t tick = wait_frame(other, n, &frame);
+        expect_record(&frame, tick, record);
+    }
+    CHECK(gx4000_reset(machine));
+    for (unsigned n = 1; n <= REPLAY_FRAMES; ++n) {
+        const uint64_t tick = wait_frame(machine, n, &frame);
+        expect_record(&frame, tick, &records[n - 1]);
+    }
+    free(records);
+    gx4000_destroy(other);
+    gx4000_destroy(machine);
+}
+
+/* Register values at both ends. Neither gives a VSYNC edge in the first three
+ * forced periods: the first frame is 128 * 32 + 31 lines of 256 characters, and
+ * the second is one line that holds VSYNC high throughout. */
+static void extremes_test(void)
+{
+    static const timing extremes[] = {
+        {255, 255, 0, 0xff, 127, 31, 127, 0, 31},
+        {0, 40, 0, 0, 0, 0, 25, 0, 0}
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        const fixture image = make_picture_cartridge(extremes[i]);
+        gx4000 *machine = boot(&image);
+        gx4000_frame frame;
+        for (unsigned n = 1; n <= 3; ++n)
+            CHECK(wait_frame(machine, n, &frame) == n * (uint64_t)FORCED_TICKS);
+        gx4000_destroy(machine);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "emit-picture") == 0) {
@@ -274,6 +575,18 @@ int main(int argc, char **argv)
         clip_test();
     else if (strcmp(argv[1], "sprites") == 0)
         sprite_test();
+    else if (strcmp(argv[1], "period") == 0)
+        period_test();
+    else if (strcmp(argv[1], "vsync") == 0)
+        vsync_test();
+    else if (strcmp(argv[1], "hsync") == 0)
+        hsync_test();
+    else if (strcmp(argv[1], "arming") == 0)
+        arming_test();
+    else if (strcmp(argv[1], "replay") == 0)
+        replay_test();
+    else if (strcmp(argv[1], "extremes") == 0)
+        extremes_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;

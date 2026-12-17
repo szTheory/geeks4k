@@ -44,7 +44,8 @@ enum {
     AY_RUN_CAPACITY = 959,
     SCROLL_STAGE = 0x3000,
     SCROLL_RUNS = 76,
-    SPLIT_RUNS = 14
+    SPLIT_RUNS = 14,
+    PICTURE_RUNS = 8
 };
 
 static uint64_t monotonic_ns(void)
@@ -685,6 +686,7 @@ int main(int argc, char **argv)
     const bool is_dma_list = argc == 4 && strcmp(argv[1], "--dma-list") == 0;
     const bool is_dma_channels = argc == 4 && strcmp(argv[1], "--dma-channels") == 0;
     const bool is_split = argc == 4 && strcmp(argv[1], "--split") == 0;
+    const bool is_picture = argc == 4 && strcmp(argv[1], "--picture") == 0;
     const bool is_scroll = argc == 4 && strcmp(argv[1], "--scroll") == 0;
     const bool is_dma_irq = argc == 4 && strcmp(argv[1], "--dma-irq") == 0;
     CHECK(is_timing || argc == 4);
@@ -692,7 +694,7 @@ int main(int argc, char **argv)
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
     if (is_ay || is_dma || is_dma_list || is_dma_channels || is_split || is_scroll ||
-        is_dma_irq)
+        is_dma_irq || is_picture)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -767,6 +769,10 @@ int main(int argc, char **argv)
         test_screen_split(&core, argv[3], SPLIT_RUNS);
         core.deinit();
         puts("authored ASIC screen split frames match native output through libretro");
+    } else if (is_picture) {
+        test_screen_split(&core, argv[3], PICTURE_RUNS);
+        core.deinit();
+        puts("authored picture frames match native output through libretro");
     } else if (is_dma_irq) {
         test_dma_irq(&core, argv[3]);
         core.deinit();
