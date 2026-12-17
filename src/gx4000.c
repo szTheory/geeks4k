@@ -334,8 +334,13 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
                    line * GX4000_RGB_STRIDE + column * 16 * 3;
     const unsigned row = line / character_height;
     const bool visible = column < crtc->reg[1] && row < (crtc->reg[6] & 127);
-    const unsigned ma = crtc->start + (row - crtc->start_row) * crtc->reg[1] + column;
-    const uint16_t address = screen_address(ma, line % character_height);
+    unsigned ma = crtc->start + (row - crtc->start_row) * crtc->reg[1] + column;
+    /* The vertical offset raises only the fetch address. The window, the row
+     * count and the split compare stay on the CRTC's own line. */
+    const unsigned raster = line % character_height + ((hw->asic.sscr >> 4) & 7);
+    if (raster >= character_height)
+        ma += crtc->reg[1];
+    const uint16_t address = screen_address(ma, raster);
     uint8_t pens[16];
     if (column == 0) {
         crtc->hscroll = hw->asic.sscr & 15;
@@ -354,6 +359,9 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
     } else {
         memset(pens, 16, sizeof(pens));
     }
+    /* Bit 7 widens the border over the first character, sprites included. */
+    if (column == 0 && (hw->asic.sscr & 0x80) != 0)
+        memset(pens, 16, sizeof(pens));
     for (unsigned dot = 0; dot < 16; ++dot) {
         const uint16_t rgb = hw->asic.ink[pens[dot]];
         *dst++ = (uint8_t)(((rgb >> 4) & 15) * 17);
