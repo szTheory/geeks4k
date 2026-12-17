@@ -33,5 +33,7 @@ a POSIX host, so Windows runs the machine tests and builds the core.
 
 Publish with `tools/publish-release.sh <tag> <notes file> <asset>...`. It
 refuses unless the Linux, macOS and Windows
-jobs passed for the tagged commit, so start that
+jobs passed for the tagged commit, the tag is `v`
+followed by that commit's `VERSION`, and each `.tar` asset names that commit in
+its `BUILD.txt`. Start the platform
 run first with `gh workflow run platforms.yml --ref <tag>`.
