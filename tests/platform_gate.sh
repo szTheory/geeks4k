@@ -59,7 +59,7 @@ jobs success success failure > "$work/jobs.json"; expect refuse 'linux failed'
 jobs success skipped > "$work/jobs.json"; expect refuse 'windows skipped'
 jobs skipped skipped > "$work/jobs.json"; expect refuse 'nothing changed skip'
 jobs failure success > "$work/jobs.json"; expect refuse 'macos failed'
-echo '{"jobs":[{"name":"linux","conclusion":"%s"},{"name":"macos","conclusion":"success"}]}' > "$work/jobs.json"
+echo '{"jobs":[{"name":"linux","conclusion":"success"},{"name":"macos","conclusion":"success"}]}' > "$work/jobs.json"
 expect refuse 'windows job removed'
 jobs success success > "$work/jobs.json"
 run pull_request $sha > "$work/runs.json"; expect refuse 'pull request run'
