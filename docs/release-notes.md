@@ -1,6 +1,6 @@
 # geeks4k release notes
 
-This is geeks4k version 0.9.0. It is a repository document and is not part of
+This is geeks4k version 0.10.0. It is a repository document and is not part of
 the playtest archive.
 
 ## What this release is

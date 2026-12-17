@@ -21,6 +21,17 @@ failures=''
 rejected=0
 cases=0
 
+# The cases follow VERSION: its value, a form for sed patterns, and the next
+# patch number as a version that disagrees with it.
+version=$(cat "$source_root/VERSION")
+version_re=$(printf '%s\n' "$version" | sed 's/\./\\./g')
+next=${version%.*}.$((${version##*.} + 1))
+
+fail() {
+    failures="$failures
+$1"
+}
+
 fresh_copy() {
     cases=$((cases + 1))
     copy=$work/case$cases
@@ -30,9 +41,15 @@ fresh_copy() {
     done
 }
 
-# edit FILE SED_EXPRESSION: portable in-place edit.
+# edit FILE SED_EXPRESSION: portable in-place edit that must change the file.
 edit() {
-    sed -e "$2" "$1" >"$1.new" && mv "$1.new" "$1"
+    sed -e "$2" "$1" >"$1.new" || return 1
+    if cmp -s "$1" "$1.new"; then
+        printf 'mutation edit matched nothing: %s %s\n' "$1" "$2" >&2
+        rm -f "$1.new"
+        return 1
+    fi
+    mv "$1.new" "$1"
 }
 
 expect_accept() {
@@ -47,7 +64,10 @@ unmutated copy was refused"
 # the refusal must carry MESSAGE, so an unrelated check cannot stand in for it.
 expect_reject() {
     fresh_copy
-    (cd "$copy" && eval "$3")
+    if ! (cd "$copy" && eval "$3"); then
+        fail "mutation edit failed: $1"
+        return 0
+    fi
     if out=$(cd "$copy" && tools/check-consistency.sh 2>&1 >/dev/null); then
         failures="$failures
 mutation survived: $1"
@@ -61,17 +81,23 @@ mutation rejected for another reason: $1 (wanted: $2)"
 
 expect_accept
 
-expect_reject 'VERSION changed alone' 'guide statement disagrees with VERSION (0.9.1)' 'echo 0.9.1 >VERSION'
+# A stale expression must not pass as a mutation.
+fresh_copy
+if (cd "$copy" && edit VERSION 's/absent-from-VERSION/x/' 2>/dev/null); then
+    fail 'edit accepted an expression that matched nothing'
+fi
+
+expect_reject 'VERSION changed alone' "guide statement disagrees with VERSION ($next)" 'echo $next >VERSION'
 expect_reject 'VERSION malformed' 'VERSION must be three dot-separated numbers' 'echo 0.9 >VERSION'
 expect_reject 'VERSION removed' 'VERSION is missing' 'rm VERSION'
-expect_reject 'guide statement changed alone' 'guide statement disagrees with VERSION (0.9.0): geeks4k version' 'edit docs/playtest.md "s/geeks4k version 0.9.0/geeks4k version 0.9.1/"'
-expect_reject 'guide menu title changed alone' 'guide statement disagrees with VERSION (0.9.0)' 'edit docs/playtest.md "s/geeks4k (0.9.0)/geeks4k (0.9.1)/"'
-expect_reject 'core plain literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"0.9.0\",/"'
-expect_reject 'test plain literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"0.9.0\")/"'
+expect_reject 'guide statement changed alone' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version/geeks4k version $next/"'
+expect_reject 'guide menu title changed alone' "guide statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/geeks4k ($version)/geeks4k ($next)/"'
+expect_reject 'core plain literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version\",/"'
+expect_reject 'test plain literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"$version\")/"'
 expect_reject 'cmake definitions deleted' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions.*GEEKS4K_VERSION/d"'
-expect_reject 'core suffixed literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"0.9.0-dev\",/"'
+expect_reject 'core suffixed literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version-dev\",/"'
 expect_reject 'test two-number literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"9.1\")/"'
-expect_reject 'cmake literal values' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/0.9.0-dev/"'
+expect_reject 'cmake literal values' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/$version-dev/"'
 
 # ---- cartridge, guide, script and document sections ----
 
@@ -89,7 +115,7 @@ expect_reject 'package stops naming a fixed member' 'does not name the archive m
 expect_reject 'guide loses a required phrase' 'docs/playtest.md lacks the phrase: two-channel spacing' 'edit docs/playtest.md "s/two-channel spacing/two-channel gap/g"'
 expect_reject 'notes lose a required phrase' 'docs/release-notes.md lacks the phrase: two-channel spacing' 'edit docs/release-notes.md "s/two-channel spacing/two-channel gap/g"'
 expect_reject 'release notes deleted' 'docs/release-notes.md is missing' 'rm docs/release-notes.md'
-expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version 0\.9\.0/version 0.9.1/"'
+expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version $version_re/version $next/"'
 expect_reject 'runner loses a list name arm' 'has no arm for libretro-dma-list.cpr' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
 expect_reject 'stale outside-the-bundle sentence in the guide' 'docs/playtest.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>docs/playtest.md'
 expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>README.md'
@@ -166,11 +192,6 @@ fixture_dir() {
             cp "$build_dir/$cart" "$1/$cart"
         fi
     done
-}
-
-fail() {
-    failures="$failures
-$1"
 }
 
 # (a) the runner on the real build directory.
