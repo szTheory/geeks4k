@@ -112,7 +112,8 @@ packager checks that record before staging and writes the verified source
 commit to `BUILD.txt`. The Linux bundle includes eight authored cartridges,
 the core, checksums, and the [playtest guide](docs/playtest.md). Ordinary
 CMake builds work with local edits. Use the release builder for packaging.
-The local record assumes a trusted builder and is unsigned.
+The local record assumes a trusted builder and is unsigned. Published builds are
+on the [Releases page](https://github.com/szTheory/geeks4k/releases).
 
 ## Optional libfuturo probe
 

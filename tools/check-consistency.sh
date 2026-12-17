@@ -220,7 +220,7 @@ fi
 
 # --- Section: documents and unmeasured claims --------------------------------
 notes=docs/release-notes.md
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|no Steam Deck run|no RetroArch run|ASIC relock'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|no Steam Deck run|no RetroArch run|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -244,6 +244,28 @@ if [ -f "$notes" ] && [ -n "$version" ]; then
         fail "$notes version statement disagrees with VERSION ($version)"
     fi
 fi
+# section FILE HEADING: the text under that heading, up to the next one.
+section() {
+    awk -v want="## $2" '/^## / { on = ($0 == want); next } on' "$1" 2>/dev/null |
+        tr '\n' ' ' | tr -s ' '
+}
+
+# What this release adds. Replace these names when the next release is prepared.
+for name in 6804h 'scroll cartridge'; do
+    section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
+        fail "$guide change list lacks: $name"
+    section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||
+        fail "$notes change list lacks: $name"
+done
+
+# --- Section: hosted checks --------------------------------------------------
+f=.github/workflows/public-history.yml
+for line in '- run: tools/check-public-tree.sh --history HEAD' \
+    'CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=all -g' \
+    'run: tests/platform_gate.sh' 'run: tests/public_tree_gate.sh'; do
+    want "$f line: $line" "$(exact_count $f "$line")" 1
+done
+
 for f in "$guide" README.md; do
     if [ -f "$f" ] && norm "$f" | grep -qF -- "$stale"; then
         fail "$f places a cartridge outside the playtest bundle"

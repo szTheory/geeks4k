@@ -36,7 +36,7 @@ fresh_copy() {
     cases=$((cases + 1))
     copy=$work/case$cases
     mkdir "$copy"
-    for item in VERSION CMakeLists.txt README.md tools docs src tests include; do
+    for item in VERSION CMakeLists.txt README.md .github tools docs src tests include; do
         cp -R "$source_root/$item" "$copy/$item"
     done
 }
@@ -125,6 +125,22 @@ expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a 
 expect_reject 'stage stops using the runner' 'tools/stage-libretro.sh does not use run-libretro-checks' 'edit tools/stage-libretro.sh "s/run-libretro-checks/run-other-checks/g"'
 expect_reject 'package stops using the list' 'tools/package-playtest.sh does not use cartridges.list' 'edit tools/package-playtest.sh "s/cartridges\.list/cartridges.lst/g"'
 expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'does not name the archive member NOTICE' 'edit tools/package-playtest.sh "s/\([^A-Za-z0-9._-]\)NOTICE\([^A-Za-z0-9._-]\)/\1\2/g"'
+
+for f in docs/playtest.md docs/release-notes.md; do
+    for phrase in 'soft scroll behaviour was measured' 'low three raster bits' \
+        'unresolved between emulators' '6804h'; do
+        # Join wrapped lines first, so the phrase is removed wherever it breaks.
+        case $phrase in
+            6804h) want="$f change list lacks: $phrase" ;;
+            *) want="$f lacks the phrase: $phrase" ;;
+        esac
+        expect_reject "$f loses $phrase" "$want" \
+            "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$phrase/removed/g'"
+    done
+done
+expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit .github/workflows/public-history.yml "/CFLAGS: -fsanitize/d"'
+expect_reject 'public tree step removed' 'public-history.yml line: run: tests/public_tree_gate.sh' 'edit .github/workflows/public-history.yml "/run: tests\/public_tree_gate/d"'
+expect_reject 'history check removed' 'public-history.yml line: - run: tools/check-public-tree.sh' 'edit .github/workflows/public-history.yml "/run: tools\/check-public-tree/d"'
 
 # ---- runner, stage and package sections ----
 

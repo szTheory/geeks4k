@@ -78,10 +78,28 @@ repo_git commit -q -m removed
 accept 'removed .gsd file, index' --index
 refuse 'removed .gsd file, history' --history HEAD
 
+for path in .Planning/STATE.md .Local/notes.txt .GSD/state.json; do
+    new_repo
+    plant "$path"
+    refuse "differently cased $path, index" --index
+    repo_git commit -q -m planted
+    refuse "differently cased $path, history" --history HEAD
+done
+
+# A side branch that adds and removes a private file leaves no net change, so
+# only a full history walk sees it after the merge.
 new_repo
-plant .Planning/STATE.md
-refuse 'differently cased directory, index' --index
+main=$(repo_git symbolic-ref --short HEAD)
+repo_git checkout -q -b side
+plant .local/notes.txt
 repo_git commit -q -m planted
-refuse 'differently cased directory, history' --history HEAD
+repo_git rm -q .local/notes.txt
+repo_git commit -q -m removed
+repo_git checkout -q "$main"
+echo more >> README.md
+repo_git commit -q -am advance
+repo_git merge -q --no-ff -m merged side
+accept 'merged side branch, index' --index
+refuse 'merged side branch, history' --history HEAD
 
 printf 'public tree gate: %s cases passed\n' "$cases"
