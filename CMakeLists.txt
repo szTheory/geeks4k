@@ -25,7 +25,7 @@ install(TARGETS geeks4k_libretro LIBRARY DESTINATION lib RUNTIME DESTINATION lib
 
 include(CTest)
 if(BUILD_TESTING)
-    add_executable(cartridge_diagnostic tests/cartridge_diagnostic.c)
+    add_executable(cartridge_diagnostic tests/cartridge_diagnostic.c tests/fixture.c)
     target_link_libraries(cartridge_diagnostic PRIVATE geeks4k_machine)
     target_include_directories(cartridge_diagnostic PRIVATE src)
     add_test(NAME gx4000_boot COMMAND cartridge_diagnostic boot)

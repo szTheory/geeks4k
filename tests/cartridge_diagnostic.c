@@ -1,23 +1,14 @@
 #include "geeks4k/gx4000.h"
 #include "diagnostic.h"
 #include "asic.h"
+#include "fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define CHECK(condition)                                                     \
-    do {                                                                     \
-        if (!(condition)) {                                                  \
-            fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);   \
-            exit(EXIT_FAILURE);                                              \
-        }                                                                    \
-    } while (0)
-
 enum {
-    FIXTURE_CAPACITY = 32768,
     AY_RUNS = 32,
-    PAL_FRAME_TICKS = 64 * 312 * 4,
     AY_CAPTURE_TICKS = AY_RUNS * PAL_FRAME_TICKS,
     AY_WRITE_TICKS = 6 * 36,
     FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
@@ -59,84 +50,6 @@ enum {
 
 #define AY_CAPTURE_SAMPLES \
     ((size_t)((uint64_t)AY_CAPTURE_TICKS * GX4000_AUDIO_RATE / GX4000_TICK_RATE))
-
-typedef struct {
-    uint8_t bytes[FIXTURE_CAPACITY];
-    size_t size;
-} fixture;
-
-static void put_little32(uint8_t *destination, uint32_t value)
-{
-    for (unsigned i = 0; i < 4; ++i)
-        destination[i] = (uint8_t)(value >> (8 * i));
-}
-
-static void append(fixture *output, const void *bytes, size_t size)
-{
-    CHECK(size <= sizeof(output->bytes) - output->size);
-    memcpy(output->bytes + output->size, bytes, size);
-    output->size += size;
-}
-
-static void chunk(fixture *output, const char *name, const void *payload, size_t size)
-{
-    uint8_t length[4];
-    put_little32(length, (uint32_t)size);
-    append(output, name, 4);
-    append(output, length, 4);
-    append(output, payload, size);
-    if ((size & 1) != 0) {
-        const uint8_t pad = 0;
-        append(output, &pad, 1);
-    }
-}
-
-static void crtc_write(fixture *code, uint8_t reg, uint8_t value)
-{
-    const uint8_t instructions[] = {
-        0x01, 0x00, 0xbc, /* LD BC,&BC00 */
-        0x3e, reg, 0xed, 0x79,    /* LD A,reg; OUT (C),A */
-        0x04,                     /* INC B, to &BD00 */
-        0x3e, value, 0xed, 0x79  /* LD A,value; OUT (C),A */
-    };
-    append(code, instructions, sizeof(instructions));
-}
-
-static void out_byte(fixture *code, uint8_t high_port, uint8_t value)
-{
-    const uint8_t instructions[] = {
-        0x01, 0x00, high_port, 0x3e, value, 0xed, 0x79
-    };
-    append(code, instructions, sizeof(instructions));
-}
-
-static void ay_select(fixture *code, uint8_t reg)
-{
-    out_byte(code, 0xf4, reg);
-    out_byte(code, 0xf6, 0xc0);
-    out_byte(code, 0xf6, 0);
-}
-
-static void ay_write(fixture *code, uint8_t reg, uint8_t value)
-{
-    ay_select(code, reg);
-    out_byte(code, 0xf4, value);
-    out_byte(code, 0xf6, 0x80);
-    out_byte(code, 0xf6, 0);
-}
-
-static fixture wrap_cartridge(const fixture *code, uint8_t bank_five)
-{
-    fixture image = {0};
-    const uint8_t bank_one = 0x51, metadata = 0xa5;
-    append(&image, "RIFF\0\0\0\0Ams!", 12);
-    chunk(&image, "cb05", &bank_five, 1);
-    chunk(&image, "cb00", code->bytes, code->size);
-    chunk(&image, "cb01", &bank_one, 1);
-    chunk(&image, "JUNK", &metadata, 1);
-    put_little32(image.bytes + 4, (uint32_t)(image.size - 8));
-    return image;
-}
 
 static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
 {
@@ -184,14 +97,6 @@ static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
     return wrap_cartridge(&code, bank_five);
 }
 
-static void store_byte(fixture *code, uint16_t address, uint8_t value)
-{
-    const uint8_t instructions[] = {
-        0x3e, value, 0x32, (uint8_t)address, (uint8_t)(address >> 8)
-    };
-    append(code, instructions, sizeof(instructions));
-}
-
 enum {
     AY_SILENCE = 1,
     AY_NOISE_ONE,
@@ -212,14 +117,6 @@ enum {
     AY_END,
     AY_MARKER_COUNT
 };
-
-static void ay_wait_loops(fixture *code, uint16_t loops)
-{
-    const uint8_t begin[] = {0x01, (uint8_t)loops, (uint8_t)(loops >> 8)};
-    const uint8_t repeat[] = {0x0b, 0x78, 0xb1, 0x20, 0xfb};
-    append(code, begin, sizeof(begin));
-    append(code, repeat, sizeof(repeat));
-}
 
 static void ay_marker(fixture *code, uint8_t value)
 {
@@ -300,48 +197,6 @@ static fixture make_ay_cartridge(void)
     const uint8_t halt = 0x76;
     append(&code, &halt, 1);
     return wrap_cartridge(&code, 0xb5);
-}
-
-static void copy_byte(fixture *code, uint16_t source, uint16_t destination)
-{
-    const uint8_t instructions[] = {
-        0x3a, (uint8_t)source, (uint8_t)(source >> 8),
-        0x32, (uint8_t)destination, (uint8_t)(destination >> 8)
-    };
-    append(code, instructions, sizeof(instructions));
-}
-
-static void read_matrix(fixture *code, uint8_t row, uint16_t destination)
-{
-    out_byte(code, 0xf6, 0x40 | row);
-    const uint8_t instructions[] = {
-        0x01, 0, 0xf4, 0xed, 0x78, /* LD BC,&F400; IN A,(C) */
-        0x32, (uint8_t)destination, (uint8_t)(destination >> 8)
-    };
-    append(code, instructions, sizeof(instructions));
-}
-
-static void map_asic(fixture *code)
-{
-    const uint8_t unlock[] = {
-        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
-        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0xee
-    };
-    for (size_t i = 0; i < sizeof(unlock); ++i)
-        out_byte(code, 0xbc, unlock[i]);
-    out_byte(code, 0x7f, 0xb8);
-}
-
-static void wait_vsync_edges(fixture *code, unsigned count)
-{
-    const uint8_t port[] = {0x01, 0x00, 0xf5}; /* LD BC,&F500 */
-    const uint8_t edge[] = {
-        0xed, 0x78, 0xe6, 1, 0x20, 0xfa, /* Wait while VSYNC is high. */
-        0xed, 0x78, 0xe6, 1, 0x28, 0xfa  /* Wait until VSYNC is high. */
-    };
-    append(code, port, sizeof(port));
-    for (unsigned i = 0; i < count; ++i)
-        append(code, edge, sizeof(edge));
 }
 
 static void split_structure(fixture *code, uint16_t beam, bool present)
@@ -540,13 +395,6 @@ static void dma_wait_idle(fixture *code, uint8_t mask)
         0x20, 0xf9        /* JR NZ,poll */
     };
     append(code, poll, sizeof(poll));
-}
-
-static void append_nops(fixture *code, unsigned count)
-{
-    const uint8_t nop = 0x00;
-    for (unsigned i = 0; i < count; ++i)
-        append(code, &nop, 1);
 }
 
 /* A stage writes its registers, then its number, then holds for four frames. */
@@ -985,20 +833,6 @@ static void update_marker_bit(fixture *code, uint8_t bit, uint16_t address)
     }
 }
 
-static size_t append_jump(fixture *code, uint8_t opcode)
-{
-    const uint8_t jump[] = {opcode, 0, 0};
-    append(code, jump, sizeof(jump));
-    return code->size - 2;
-}
-
-static void patch_jump(fixture *code, size_t operand, size_t destination)
-{
-    CHECK(destination <= UINT16_MAX && operand + 1 < code->size);
-    code->bytes[operand] = (uint8_t)destination;
-    code->bytes[operand + 1] = (uint8_t)(destination >> 8);
-}
-
 static fixture wrap_timing_cartridge(const fixture *code)
 {
     fixture image = {0};
@@ -1108,14 +942,6 @@ static fixture make_timing_cartridge(void)
     patch_jump(&code, repeat_low, wait_high);
     patch_jump(&code, loop_jump, wait_low);
     return wrap_timing_cartridge(&code);
-}
-
-static gx4000 *boot(const fixture *image)
-{
-    gx4000 *machine = gx4000_create();
-    CHECK(machine != NULL);
-    CHECK(gx4000_load(machine, image->bytes, image->size) == GX4000_OK);
-    return machine;
 }
 
 static void first_frame(gx4000 *machine, gx4000_frame *frame)
@@ -1302,12 +1128,6 @@ static void av_test(void)
     gx4000_destroy(partitioned);
 }
 
-static uint64_t ay_sample_tick(size_t index)
-{
-    return ((uint64_t)(index + 1) * GX4000_TICK_RATE + GX4000_AUDIO_RATE - 1) /
-           GX4000_AUDIO_RATE;
-}
-
 static size_t ay_samples_before(uint64_t tick)
 {
     return ((tick - 1) * GX4000_AUDIO_RATE) / GX4000_TICK_RATE;
@@ -1385,18 +1205,6 @@ static void ay_check_envelope(const int16_t *pcm, uint64_t start, uint64_t end,
             exit(EXIT_FAILURE);
         }
     }
-}
-
-static fixture read_fixture(const char *path)
-{
-    fixture image = {0};
-    FILE *file = fopen(path, "rb");
-    CHECK(file != NULL);
-    image.size = fread(image.bytes, 1, sizeof(image.bytes), file);
-    CHECK(image.size > 0 && image.size < sizeof(image.bytes) && feof(file));
-    CHECK(!ferror(file));
-    CHECK(fclose(file) == 0);
-    return image;
 }
 
 static uint64_t dma_first_slot(const gx4000 *machine, uint64_t marker_tick)
@@ -2801,18 +2609,6 @@ static void wait_test(void)
     gx4000_destroy(machine);
 }
 
-static void expect_pixel(const gx4000_frame *frame, unsigned x, unsigned y,
-                         uint8_t r, uint8_t g, uint8_t b)
-{
-    const uint8_t *rgb = frame->rgb + y * frame->stride + x * 3;
-    if (rgb[0] != r || rgb[1] != g || rgb[2] != b) {
-        fprintf(stderr, "pixel (%u,%u) got %02x%02x%02x, expected %02x%02x%02x\n",
-                x, y, (unsigned)rgb[0], (unsigned)rgb[1], (unsigned)rgb[2],
-                (unsigned)r, (unsigned)g, (unsigned)b);
-        exit(EXIT_FAILURE);
-    }
-}
-
 static void expect_switches(gx4000 *machine, uint8_t p1, uint8_t p2, bool pause,
                             uint8_t row9, uint8_t row6, uint8_t row3)
 {
@@ -3384,15 +3180,6 @@ static void pcm_dump(const char *fixture_path, const char *out_path, const char 
     free(bytes);
     free(pcm);
     gx4000_destroy(machine);
-}
-
-static void emit(const fixture *image, const char *path)
-{
-    FILE *file = fopen(path, "wb");
-    CHECK(file != NULL);
-    const size_t written = fwrite(image->bytes, 1, image->size, file);
-    const int closed = fclose(file);
-    CHECK(written == image->size && closed == 0);
 }
 
 int main(int argc, char **argv)
