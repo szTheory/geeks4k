@@ -14,6 +14,10 @@ cartridges only.
 - The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
 - A screen blanked after the first picture now shows border colour.
 - Native frames are now 768x272 with a stride of 2304.
+- A started VSYNC pulse is now counted to its width. PPI port B reads
+  differently after R7, R9 or R3 writes during a pulse, the pulse under way at
+  reset lasts past register setup, and the raster interrupt counter
+  resynchronises only as a pulse starts.
 
 ## The picture
 
@@ -36,6 +40,9 @@ cartridges only.
 Picture placement follows documents and emulator source, and placement was not
 measured on hardware. Not modelled: R8 display skew, blanking, interlace,
 monitor roll and sync loss, and half-character HSYNC shifts.
+
+VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
+hardware.
 
 ## What the bundle contains
 
