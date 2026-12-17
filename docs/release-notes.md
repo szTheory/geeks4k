@@ -20,7 +20,8 @@ cartridges only.
 - The picture is a fixed 768x272 canvas, mode 2 dots by scan lines, at aspect
   177:136. Earlier builds showed a cropped 640x200 picture at 4:3.
 - The picture is placed by the guest's HSYNC and VSYNC, which follow its R2 and
-  R7 registers, so border and up to 232 lines of screen are visible.
+  R7 registers. The border is visible, a 232-line screen is fully visible with
+  standard sync, and overscan screens are clipped to the 768x272 canvas.
 - The 640x200 screen area is smaller on screen. On the Deck's 1280x800 display,
   by calculation at fit, it is about 868x588 instead of about 1067x800. By the
   same calculation, assuming RetroArch fits by height at the core aspect, which

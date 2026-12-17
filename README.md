@@ -42,8 +42,9 @@ picture at 4:3, so the 640x200 screen area is smaller on screen. On a Steam
 Deck's 1280x800 display it is by calculation about 868x588 at fit instead of
 about 1067x800, and integer scaling falls from 4x to 2x, assuming RetroArch
 fits by height at the core aspect, which has not been measured. The guest's
-HSYNC and VSYNC, through R2 and R7, place the picture, showing up to 232 lines
-of screen. Native frames are 768x272 with a stride of 2304. After the first
+HSYNC and VSYNC, through R2 and R7, place the picture: a 232-line screen is
+fully visible with standard sync, and overscan screens are clipped to the
+768x272 canvas. Native frames are 768x272 with a stride of 2304. After the first
 picture, a screen blanked with R1 or R6 zero shows border colour. Picture
 placement follows documents and emulator source, and
 placement was not measured on hardware. A picture can take a few frames to
