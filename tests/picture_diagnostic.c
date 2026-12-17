@@ -443,21 +443,58 @@ static fixture make_pulse_cartridge(void)
 }
 
 /* The guest moves R7 away one line into each VSYNC and restores it about 7 ms
- * later, as split-screen code does. */
-static fixture make_moved_vsync_cartridge(void)
+ * later, as split-screen code does. Interrupts are taken in IM 1 and only
+ * acknowledged. */
+static fixture make_moved_vsync_cartridge(timing t, uint8_t moved)
 {
     fixture code = {0};
+    const uint8_t stack_and_mode[] = {0x31, 0x00, 0xc0, 0xed, 0x56}; /* SP=&C000; IM 1 */
+    const uint8_t handler[] = {0xfb, 0xed, 0x4d};                    /* EI; RETI */
+    const uint8_t enable = 0xfb, zeros[0x38] = {0};
+    append(&code, stack_and_mode, sizeof(stack_and_mode));
+    const size_t entry = append_jump(&code, 0xc3);
+    append(&code, zeros, 0x38 - code.size);
+    append(&code, handler, sizeof(handler));
+    patch_jump(&code, entry, code.size);
     picture_start(&code);
-    picture_timing(&code, &standard);
+    picture_timing(&code, &t);
+    append(&code, &enable, 1);
     const size_t top = code.size;
     wait_vsync_edges(&code, 1);
     ay_wait_loops(&code, 10);
-    crtc_write(&code, 7, 127);
+    crtc_write(&code, 7, moved);
     ay_wait_loops(&code, 1000);
-    crtc_write(&code, 7, 30);
+    crtc_write(&code, 7, t.r7);
     const size_t operand = append_jump(&code, 0xc3);
     patch_jump(&code, operand, top);
     return wrap_cartridge(&code, 0);
+}
+
+/* R7 = 31 names line 248, inside a 16-line pulse from line 240, so no second
+ * pulse starts there. The interrupt counter is reset two HSYNCs into the one
+ * pulse, after line 241, and raises every 52 lines from there: 293, 345 - 312 =
+ * 33, 85, 137, 189 and 241, where 52 counted lines pass the 32 that the reset
+ * needs to raise. Frame 2 is published as line 242 starts. */
+static void moved_vsync_irq_test(void)
+{
+    timing t = standard;
+    t.r3 = 0x0e;
+    const fixture image = make_moved_vsync_cartridge(t, 31);
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    wait_frame(machine, 2, &frame);
+    static const unsigned lines[] = {293, 33, 85, 137, 189, 241};
+    uint64_t asserted = gx4000_diagnostic_irq(machine).asserted;
+    for (unsigned i = 0; i < 12;) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, PERIOD_TICKS));
+        const gx4000_raster_irq irq = gx4000_diagnostic_irq(machine);
+        if (irq.asserted != asserted) {
+            asserted = irq.asserted;
+            CHECK(irq.line == lines[i++ % 6]);
+        }
+    }
+    gx4000_destroy(machine);
 }
 
 /* A VSYNC pulse, once started, is counted to its width. */
@@ -476,7 +513,7 @@ static void pulse_test(void)
     gx4000_destroy(machine);
 
     /* The picture stays where R7 = 30 puts it, one per 312 lines. */
-    image = make_moved_vsync_cartridge();
+    image = make_moved_vsync_cartridge(standard, 127);
     machine = boot(&image);
     uint64_t previous = wait_frame(machine, 2, &frame);
     for (unsigned n = 3; n <= 6; ++n) {
@@ -503,6 +540,8 @@ static void pulse_test(void)
         previous = tick;
     }
     gx4000_destroy(machine);
+
+    moved_vsync_irq_test();
 }
 
 /* R2 = 100 is past R0 = 63, so there is no HSYNC once the registers are set.

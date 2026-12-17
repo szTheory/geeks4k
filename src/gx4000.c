@@ -477,8 +477,9 @@ static void retrace(gx4000_hardware *hw, unsigned row)
  * starts; R7 and R9 writes and the CRTC frame wrap then leave it alone; it ends
  * when a 4-bit count of its lines matches R3 bits 4-7, read live, so 0 means 16
  * and a width already passed wraps the count. This is documented CRTC
- * behaviour, not measured on hardware by this project. */
-static void clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
+ * behaviour, not measured on hardware by this project. Returns true as a pulse
+ * starts, which is what the raster interrupt counter resynchronises to. */
+static bool clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
 {
     if (crtc->vsync) {
         crtc->vsync_count = (crtc->vsync_count + 1) & 15;
@@ -488,7 +489,9 @@ static void clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
     if (!crtc->vsync && crtc->line == (crtc->reg[7] & 127) * character_height) {
         crtc->vsync = true;
         crtc->vsync_count = 0;
+        return true;
     }
+    return false;
 }
 
 /* Called as each CRTC line starts. */
@@ -546,9 +549,8 @@ static void clock_crtc(gx4000_hardware *hw)
             crtc->start_row = crtc->line / character_height;
             crtc->split_pending = false;
         }
-        if (crtc->line == (crtc->reg[7] & 127) * character_height)
+        if (clock_vsync_pulse(crtc, character_height))
             hw->irq_vsync_delay = 2;
-        clock_vsync_pulse(crtc, character_height);
         clock_vsync_line(hw);
     }
     /* Forced after acceptance, so a VSYNC on the same tick wins. */
