@@ -10,7 +10,7 @@ cat > "$work/gh" <<'STUB'
 #!/bin/sh
 case "$1 $2" in
     "release create") : > "$GATE_DIR/published" ;;
-    "api "*/commits/*) echo 0123456789abcdef0123456789abcdef01234567 ;;
+    "api "*/commits/tags/*) echo 0123456789abcdef0123456789abcdef01234567 ;;
     "api "*/jobs*) cat "$GATE_DIR/jobs.json" ;;
     "api "*/runs*) cat "$GATE_DIR/runs.json" ;;
     "api "*/contents/VERSION*) echo 0.0.0 ;;

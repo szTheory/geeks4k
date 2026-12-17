@@ -9,7 +9,7 @@ notes=$2
 shift 2
 repo=${GEEKS4K_REPO:-szTheory/geeks4k}
 
-commit=$(gh api "repos/$repo/commits/$tag" --jq .sha)
+commit=$(gh api "repos/$repo/commits/tags/$tag" --jq .sha)
 "$(dirname -- "$0")/require-platforms.sh" "$commit" "$repo"
 version=$(gh api "repos/$repo/contents/VERSION?ref=$commit" \
     -H 'Accept: application/vnd.github.raw+json')
