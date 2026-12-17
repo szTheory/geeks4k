@@ -33,7 +33,7 @@ enum { GX4000_WAIT_PHASE = 0 };
  * A forced retrace restarting the row count follows both emulators and is an
  * inference. None of these values was measured on hardware. The last two
  * constants only stop counters: a level counted as stuck has no new rising
- * edge, and the beam positions saturate when sync is missing. */
+ * edge, and the character position saturates when HSYNC is missing. */
 enum {
     MONITOR_FIRST_CHARACTER = 14,
     MONITOR_FIRST_ROW = 33,
@@ -563,10 +563,8 @@ static void clock_crtc(gx4000_hardware *hw)
         const unsigned width = crtc->reg[3] & 15;
         crtc->hsync_remaining = width == 0 ? 16 : width;
         crtc->beam_character = 0;
-        if (crtc->beam_row < MONITOR_LIMIT)
-            ++crtc->beam_row;
-        if (crtc->vsync_rows < MONITOR_LIMIT)
-            ++crtc->vsync_rows;
+        ++crtc->beam_row;
+        ++crtc->vsync_rows;
         gx4000_asic_dma_hsync(&hw->asic);
         if (hw->asic.pri != 0 && crtc->line == hw->asic.pri)
             raise_raster_irq(hw);
