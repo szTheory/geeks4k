@@ -45,6 +45,7 @@ enum {
     DMA_CHANNELS_PAD = 12,
     DMA_CHANNELS_CAPTURE_TICKS = 4 * PAL_FRAME_TICKS,
     SCROLL_STAGE = 0x3000,
+    SCROLL_LANDED = 0x3001,
     READBACK = 0x9000,
     PAD_READBACK = 0x9002,
     PAD2_READBACK = 0x9003,
@@ -564,8 +565,15 @@ static fixture make_scroll_cartridge(void)
     const uint8_t start[] = {0xf3, 0xc3, 0x00, 0x01}; /* DI; JP &0100 */
     append(&code, start, sizeof(start));
     append(&code, zeros, 0x38 - code.size);
-    const uint8_t handler[] = {0xfb, 0xed, 0x4d}; /* EI; RETI */
-    append(&code, handler, sizeof(handler));
+    /* Only stage 10 takes interrupts, and only while the main code halts. The
+     * PRI interrupt and these NOPs place the write mid-line on the next line. */
+    append_nops(&code, 27);
+    store_byte(&code, 0x6804, 0xb5);
+    const uint8_t landed_and_return[] = {
+        0x32, SCROLL_LANDED & 255, SCROLL_LANDED >> 8, /* LD (&3001),A */
+        0xfb, 0xed, 0x4d                               /* EI; RETI */
+    };
+    append(&code, landed_and_return, sizeof(landed_and_return));
     append(&code, zeros, 0x100 - code.size);
     const uint8_t initial[] = {0x31, 0x00, 0xc0, 0xed, 0x56}; /* SP=&C000; IM 1 */
     append(&code, initial, sizeof(initial));
@@ -596,6 +604,10 @@ static fixture make_scroll_cartridge(void)
     store_byte(&code, 0x9808, 0x80); /* Row 0, raster 3, x=64 */
     store_byte(&code, 0x805a, 0x80); /* Row 1, raster 0, x=80 */
     store_byte(&code, 0x885c, 0x80); /* Row 1, raster 1, x=96 */
+    /* The mid-line write of stage 10, on row 8. */
+    store_byte(&code, 0xc282, 0x80); /* Raster 0, x=16 */
+    store_byte(&code, 0xdaca, 0x80); /* Raster 3, x=592 */
+    store_byte(&code, 0xe2ca, 0x80); /* Raster 4, x=592 */
 
     crtc_write(&code, 0, 63);
     crtc_write(&code, 2, 46);
@@ -629,6 +641,24 @@ static fixture make_scroll_cartridge(void)
     store_byte(&code, 0x6801, 10); /* Row 1, raster 2 */
     store_byte(&code, 0x6804, 0x60);
     scroll_show(&code, 9);
+
+    /* Stage 10: four frames that start unscrolled and receive B5h mid-line. */
+    store_byte(&code, 0x6801, 0);
+    store_byte(&code, 0x6804, 0);
+    store_byte(&code, 0x6800, 63);
+    out_byte(&code, 0x7f, 0x92); /* Drop any pending legacy interrupt. */
+    store_byte(&code, SCROLL_STAGE, 10);
+    for (unsigned frame = 0; frame < 4; ++frame) {
+        store_byte(&code, 0x6804, 0);
+        store_byte(&code, SCROLL_LANDED, 0);
+        const uint8_t wait_for_line[] = {0xfb, 0x76}; /* EI; HALT */
+        append(&code, wait_for_line, sizeof(wait_for_line));
+        wait_vsync_edges(&code, 1);
+    }
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    store_byte(&code, 0x6800, 0);
+
     store_byte(&code, 0x6801, 0);
     store_byte(&code, 0x6804, 0xb5); /* Still set when the test resets. */
     scroll_show(&code, 11);
@@ -2971,6 +3001,35 @@ static void expect_raised(const gx4000_frame *frame, const uint8_t *base, unsign
     }
 }
 
+/* Stage 10: find a frame whose mid-line write landed well clear of the pixels
+ * that are asserted, at columns 1 and 37 of line 64. */
+static void scroll_mid_line(gx4000 *machine, gx4000_frame *frame)
+{
+    scroll_stage(machine, 10, frame);
+    static const uint8_t awaited[] = {0, 0xb5};
+    uint32_t elapsed = 0;
+    for (unsigned i = 0; i < sizeof(awaited); ++i) {
+        while (gx4000_diagnostic_ram(machine, SCROLL_LANDED) != awaited[i]) {
+            CHECK(elapsed < 2 * PAL_FRAME_TICKS);
+            CHECK(gx4000_advance(machine, 4));
+            elapsed += 4;
+        }
+    }
+    const gx4000_raster_irq irq = gx4000_diagnostic_irq(machine);
+    CHECK(irq.line == 63);
+    /* The interrupt is asserted at character 46 of 64, and the marker store
+     * follows the register store by four characters: 46 - 64 - 4. */
+    const int column = (int)((gx4000_diagnostic_ticks(machine) - irq.asserted) / 4) - 22;
+    if (column < 4 || column > 30) {
+        fprintf(stderr, "stage 10 write timing: landed at character %d, expected 4 to 30\n",
+                column);
+        exit(EXIT_FAILURE);
+    }
+    printf("stage 10 write landed at character %d\n", column);
+    CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+    CHECK(gx4000_get_frame(machine, frame));
+}
+
 static void scroll_native_test(const char *path)
 {
     const fixture image = read_fixture(path);
@@ -3075,6 +3134,17 @@ static void scroll_native_test(const char *path)
      * (96,11) becomes K, and this literal (here and in the libretro test)
      * changes together with the renderer. */
     expect_rgb(&frame, 96, 11, SCROLL_R);
+
+    /* Write timing is an inference: see the renderer. */
+    scroll_mid_line(machine, &frame);
+    expect_rgb(&frame, 0, 63, SCROLL_K);
+    expect_rgb(&frame, 0, 64, SCROLL_K);
+    expect_rgb(&frame, 16, 64, SCROLL_R);  /* Drawn before the write */
+    expect_rgb(&frame, 592, 64, SCROLL_R); /* New raster, old shift */
+    expect_rgb(&frame, 597, 64, SCROLL_K);
+    expect_rgb(&frame, 0, 65, SCROLL_B);
+    expect_rgb(&frame, 592, 65, SCROLL_K);
+    expect_rgb(&frame, 597, 65, SCROLL_R);
 
     scroll_stage(machine, 11, &frame); /* B5h, split off */
     expect_rgb(&frame, 0, 0, SCROLL_B);

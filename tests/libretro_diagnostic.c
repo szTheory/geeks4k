@@ -591,6 +591,7 @@ static void test_scroll(const retro_core *core, const char *path)
         {7, 54, 7, R},
         {8, 40, 0, R}, {8, 69, 40, R}, {8, 85, 45, R},
         {9, 96, 11, R}, /* Inference: see the native test. */
+        {10, 592, 64, R}, {10, 597, 64, K}, {10, 597, 65, R}, {10, 0, 65, B},
         {11, 0, 0, B}, {11, 40, 0, R}
     };
     const size_t count = sizeof(literals) / sizeof(*literals);
