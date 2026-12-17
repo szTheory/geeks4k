@@ -1,10 +1,10 @@
 # geeks4k experimental playtest
 
 This bundle is geeks4k version 0.11.0, an experimental libretro core. With the
-core and a cartridge loaded, RetroArch's menu title should read
-`geeks4k (0.11.0)`. The bundle includes a core info file, and with it installed
-RetroArch names the core `Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64
-with GLIBC 2.14 or newer.
+core and a cartridge loaded, the bottom left of RetroArch's menu should show
+`geeks4k (0.11.0)` after RetroArch's own version. The bundle includes a core
+info file, and with it installed RetroArch names the core
+`Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64 with GLIBC 2.14 or newer.
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. These 0.11.0 files have not been run on a Steam
@@ -164,7 +164,7 @@ cartridge path below to control which image both hosts load.
 
 Use the [direct RetroArch CLI route](https://docs.libretro.com/guides/cli-intro/)
 or load the core and content explicitly from the menu. Confirm that the active
-core is geeks4k in the menu title or the verbose log, and record the core
+core is geeks4k in the menu footer or the verbose log, and record the core
 version, installed core SHA-256, and RetroArch version. Disable fast-forward,
 rewind, and run-ahead, and record the video driver, refresh rate, VSync, and
 audio sync settings. Use the same machine and display for both emulators where

@@ -91,7 +91,7 @@ expect_reject 'VERSION changed alone' "guide statement disagrees with VERSION ($
 expect_reject 'VERSION malformed' 'VERSION must be three dot-separated numbers' 'echo 0.9 >VERSION'
 expect_reject 'VERSION removed' 'VERSION is missing' 'rm VERSION'
 expect_reject 'guide statement changed alone' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version/geeks4k version $next/"'
-expect_reject 'guide menu title changed alone' "guide statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/geeks4k ($version)/geeks4k ($next)/"'
+expect_reject 'guide menu footer changed alone' "guide statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/geeks4k ($version)/geeks4k ($next)/"'
 expect_reject 'core plain literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version\",/"'
 expect_reject 'test plain literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"$version\")/"'
 expect_reject 'cmake definitions deleted' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions.*GEEKS4K_VERSION/d"'
