@@ -608,6 +608,11 @@ static fixture make_scroll_cartridge(void)
     store_byte(&code, 0xc282, 0x80); /* Raster 0, x=16 */
     store_byte(&code, 0xdaca, 0x80); /* Raster 3, x=592 */
     store_byte(&code, 0xe2ca, 0x80); /* Raster 4, x=592 */
+    /* Stage 11, with 16-line characters and R1=32: row 1 starts at byte 64. */
+    store_byte(&code, 0xc80c, 0x80); /* Row 0, raster 1, x=96 */
+    store_byte(&code, 0xc84e, 0x80); /* Row 1, raster 1, x=112 */
+    store_byte(&code, 0xf814, 0x80); /* Row 0, raster 7, x=160 */
+    store_byte(&code, 0xc064, 0x80); /* Row 1, raster 0, x=288 */
 
     crtc_write(&code, 0, 63);
     crtc_write(&code, 2, 46);
@@ -658,10 +663,28 @@ static fixture make_scroll_cartridge(void)
     const uint8_t di = 0xf3;
     append(&code, &di, 1);
     store_byte(&code, 0x6800, 0);
-
     store_byte(&code, 0x6801, 0);
-    store_byte(&code, 0x6804, 0xb5); /* Still set when the test resets. */
+
+    /* Stage 11: a second geometry, R9=15 and R1=32 in a 312-line frame. */
+    crtc_write(&code, 4, 18);
+    crtc_write(&code, 5, 8);
+    crtc_write(&code, 7, 15);
+    crtc_write(&code, 9, 15);
+    crtc_write(&code, 1, 32);
+    crtc_write(&code, 6, 12);
+    store_byte(&code, 0x6804, 0xd0); /* Bit 7 and five lines up. */
+    wait_vsync_edges(&code, 2);
     scroll_show(&code, 11);
+
+    crtc_write(&code, 4, 38);
+    crtc_write(&code, 5, 0);
+    crtc_write(&code, 7, 30);
+    crtc_write(&code, 9, 7);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    store_byte(&code, 0x6804, 0xb5); /* Still set when the test resets. */
+    wait_vsync_edges(&code, 2);
+    scroll_show(&code, 12);
 
     const uint8_t stop[] = {0xf3, 0x76}; /* DI; HALT */
     append(&code, stop, sizeof(stop));
@@ -3146,7 +3169,19 @@ static void scroll_native_test(const char *path)
     expect_rgb(&frame, 592, 65, SCROLL_K);
     expect_rgb(&frame, 597, 65, SCROLL_R);
 
-    scroll_stage(machine, 11, &frame); /* B5h, split off */
+    /* D0h with 16-line characters. Inference, not measured on hardware: the
+     * carry is taken above R9, not above raster 7, and adds R1. Line y reads
+     * row (y / 16) at raster y % 16 + 5, one row on when that exceeds 15, from
+     * C000h + (raster & 7) * 800h + (row * 32 + character) * 2 + byte. */
+    scroll_stage(machine, 11, &frame);
+    expect_rgb(&frame, 96, 4, SCROLL_R);   /* Raster 9: still row 0 */
+    expect_rgb(&frame, 112, 4, SCROLL_K);
+    expect_rgb(&frame, 160, 10, SCROLL_R); /* Raster 15: last without carry */
+    expect_rgb(&frame, 288, 11, SCROLL_R); /* Raster 16: first from row 1 */
+    expect_rgb(&frame, 112, 12, SCROLL_R); /* Raster 17: row 1 is 32 characters on */
+    expect_rgb(&frame, 96, 12, SCROLL_K);
+
+    scroll_stage(machine, 12, &frame); /* B5h, split off */
     expect_rgb(&frame, 0, 0, SCROLL_B);
     expect_rgb(&frame, 40, 0, SCROLL_R);
     expect_rgb(&frame, 15, 100, SCROLL_B);

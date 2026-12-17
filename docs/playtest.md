@@ -81,9 +81,10 @@ and the cartridges.
   at a constant level. It is for checking independent control of three
   channels in the headless test.
 - `libretro-scroll.cpr` is silent. In about a second it steps the soft scroll
-  register through horizontal, vertical and border settings and two screen
-  splits, with red dots jumping around a black screen with a blue strip at the
-  left and a small green sprite that stays put. It ends with the offsets and the
+  register through horizontal, vertical and border settings, two screen splits
+  and a briefly narrower screen with taller characters, with red dots jumping
+  around a black screen with a blue strip at the left and a small green sprite
+  that stays put. It ends with the offsets and the
   left border strip held. This description comes from the cartridge source and
   headless tests only and has not been observed in RetroArch.
 - `libretro-split.cpr` is silent. It draws a red bar with two short legs near

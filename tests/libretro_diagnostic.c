@@ -39,7 +39,7 @@ enum {
     AY_RUN_TICKS = 79872,
     AY_RUN_CAPACITY = 959,
     SCROLL_STAGE = 0x3000,
-    SCROLL_RUNS = 52,
+    SCROLL_RUNS = 60,
     SPLIT_RUNS = 14
 };
 
@@ -592,7 +592,10 @@ static void test_scroll(const retro_core *core, const char *path)
         {8, 40, 0, R}, {8, 69, 40, R}, {8, 85, 45, R},
         {9, 96, 11, R}, /* Inference: see the native test. */
         {10, 592, 64, R}, {10, 597, 64, K}, {10, 597, 65, R}, {10, 0, 65, B},
-        {11, 0, 0, B}, {11, 40, 0, R}
+        /* 16-line characters: inference, see the native test. */
+        {11, 96, 4, R}, {11, 112, 4, K}, {11, 160, 10, R}, {11, 288, 11, R},
+        {11, 112, 12, R}, {11, 96, 12, K},
+        {12, 0, 0, B}, {12, 40, 0, R}
     };
     const size_t count = sizeof(literals) / sizeof(*literals);
     uint8_t content[MAX_FIXTURE];
