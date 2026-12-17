@@ -357,6 +357,7 @@ static void period_test(void)
 }
 
 static void pulse_test(void);
+static void reset_pulse_test(void);
 
 static void vsync_test(void)
 {
@@ -394,6 +395,7 @@ static void vsync_test(void)
         gx4000_destroy(machine);
     }
     pulse_test();
+    reset_pulse_test();
 }
 
 /* Store PPI port B bit 0, the CRTC VSYNC level. */
@@ -542,6 +544,39 @@ static void pulse_test(void)
     gx4000_destroy(machine);
 
     moved_vsync_irq_test();
+}
+
+/* Poll until the VSYNC level drops, then store stage 1. */
+static fixture make_reset_pulse_cartridge(void)
+{
+    fixture code = {0};
+    picture_start(&code);
+    picture_timing(&code, &standard);
+    const uint8_t wait_low[] = {0x01, 0x00, 0xf5, /* LD BC,&F500 */
+                                0xed, 0x78, 0xe6, 1, 0x20, 0xfa};
+    append(&code, wait_low, sizeof(wait_low));
+    store_byte(&code, STAGE, 1);
+    return finish(&code);
+}
+
+/* The pulse under way at reset counts line starts from reset; that initial
+ * phase is a modelling choice. R0 = 0 makes every character a line, and line
+ * starts run every 4 ticks up to tick 244, where the 64 us line set by R0
+ * begins (see period_test): 61 of them, a count of 13 modulo 16. The width of
+ * 8 written next is matched 11 line starts later, at tick 244 + 11 * 256 =
+ * 3060. The guest stores the stage within half a line of that. */
+static void reset_pulse_test(void)
+{
+    const fixture image = make_reset_pulse_cartridge();
+    gx4000 *machine = boot(&image);
+    while (gx4000_diagnostic_ram(machine, STAGE) != 1) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+    }
+    const uint64_t end = 244 + 11 * PERIOD_TICKS;
+    CHECK(gx4000_diagnostic_ticks(machine) >= end);
+    CHECK(gx4000_diagnostic_ticks(machine) < end + PERIOD_TICKS / 2);
+    gx4000_destroy(machine);
 }
 
 /* R2 = 100 is past R0 = 63, so there is no HSYNC once the registers are set.

@@ -159,7 +159,8 @@ bool gx4000_reset(gx4000 *machine)
     hw->psg.noise_lfsr = 1;
     hw->psg.envelope_step = 15;
     hw->pins = z80_init(&hw->cpu);
-    /* R7 is 0, so a pulse is in progress on line 0. */
+    /* R7 is 0, so a pulse is in progress on line 0. Counting its lines from
+     * reset is a modelling choice, not a measurement. */
     hw->crtc.vsync = true;
     /* A level already high at reset is not a rising edge. */
     hw->crtc.vsync_lines = MONITOR_VSYNC_STUCK;
