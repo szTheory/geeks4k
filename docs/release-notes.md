@@ -16,7 +16,7 @@ cartridges only.
 
 ## What the bundle contains
 
-Eight authored cartridges, the core, checksums and notices. The playtest guide
+Nine authored cartridges, the core, checksums and notices. The playtest guide
 lists each file and says what each cartridge shows, so that list is kept in
 one place.
 

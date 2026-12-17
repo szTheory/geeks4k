@@ -229,20 +229,30 @@ Rewriting a channel address keeps that channel's pause and loop state. What
 happens when the CPU disables a channel in the middle of a line is unobserved.
 A line too short for every active channel's slot is not modelled: the channels that
 miss it lose that line's step.
-Bits 4 to 6 of the control register at 6C0Fh read zero because DMA interrupts
-are not modelled, and addresses 6C00h to 6C0Eh read FFh and do not mirror the
-control register. There is no arbitration with the CPU and no cycle stealing.
-Upper ROM select 7 reads cartridge page 1, as an unmodified GX4000 does
-according to the corrected revision of the specification. The original
-specification and a 6128 Plus use page 3 for select 7. Two documentation pages
-and one other model-specific source agree on that split, no raw hardware dump
-was seen, and the GX4000 case rests on documentation and not on a measurement.
-The wait timings are Amstrad CPC values and applying them to
-the GX4000 is an inference. Where memory and I/O accesses land within a stretched cycle is
-unverified. The release check uses the bundled cartridges in a headless Linux
-libretro frontend and supports no claim of commercial compatibility. Steam
-Deck RetroArch play, exact hardware timing, DMA interrupts and save states
-remain open.
+A sound list INT raises a Z80 interrupt for its channel. Bits 6 to 4 of the
+control register at 6C0Fh show the pending channels 0, 1 and 2, and writing 1
+to a bit clears that interrupt. The interrupt vector is bits 7 to 3 of the
+interrupt vector register followed by 0, 2, 4 or 6 for channel 2, channel 1,
+channel 0 and the raster interrupt. The raster interrupt is served first, then
+channel 2, 1 and 0. With bit 0 of that register at 0, the acknowledge clears a
+DMA interrupt. Addresses 6C00h to 6C0Eh read FFh and do not mirror the control
+register. None of this DMA interrupt behaviour was measured on hardware. It
+follows the Arnold V specification 1.4. Clearing only the served source on
+automatic clear is an inference. Keeping a pending interrupt through STOP and
+channel disable, and changing nothing on an ASIC relock, are both this
+project's choice. The time from the list slot to the CPU is unmeasured. A
+reported Plus hardware fault in the raster vector is not modelled. There is no
+arbitration with the CPU and no cycle stealing. Upper ROM select 7 reads
+cartridge page 1, as an unmodified GX4000 does according to the corrected
+revision of the specification. The original specification and a 6128 Plus use
+page 3 for select 7. Two documentation pages and one other model-specific
+source agree on that split, no raw hardware dump was seen, and the GX4000 case
+rests on documentation and not on a measurement. The wait timings are Amstrad
+CPC values and applying them to the GX4000 is an inference. Where memory and
+I/O accesses land within a stretched cycle is unverified. The release check
+uses the bundled cartridges in a headless Linux libretro frontend and supports
+no claim of commercial compatibility. Steam Deck RetroArch play, exact hardware
+timing and save states remain open.
 
 None of the following soft scroll behaviour was measured on hardware. Write
 timing is an inference from emulator behaviour: bits 0 to 3 are latched once per

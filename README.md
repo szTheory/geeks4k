@@ -50,10 +50,21 @@ and loop state while a channel is disabled is this project's choice, with no
 hardware evidence. Rewriting a channel address keeps that channel's pause and
 loop state. What happens when the CPU disables a channel in the middle of a
 line is unobserved. A line too short for every active channel's slot is not
-modelled: the channels that miss it lose that line's step. Bits 4 to 6 of the control register at 6C0Fh read zero
-because DMA interrupts are not modelled, and addresses 6C00h to 6C0Eh read FFh
-and do not mirror the control register. There is no arbitration with the CPU and
-no cycle stealing.
+modelled: the channels that miss it lose that line's step. A sound list INT
+raises a Z80 interrupt for its channel. Bits 6 to 4 of the control register at
+6C0Fh show the pending channels 0, 1 and 2, and writing 1 to a bit clears that
+interrupt. The interrupt vector is bits 7 to 3 of the interrupt vector register
+followed by 0, 2, 4 or 6 for channel 2, channel 1, channel 0 and the raster
+interrupt. The raster interrupt is served first, then channel 2, 1 and 0. With
+bit 0 of that register at 0, the acknowledge clears a DMA interrupt. Addresses
+6C00h to 6C0Eh read FFh and do not mirror the control register. None of this
+DMA interrupt behaviour was measured on hardware. It follows the Arnold V
+specification 1.4. Clearing only the served source on automatic clear is an
+inference. Keeping a pending interrupt through STOP and channel disable, and
+changing nothing on an ASIC relock, are both this project's choice. The time
+from the list slot to the CPU is unmeasured. A reported Plus hardware fault in
+the raster vector is not modelled. There is no arbitration with the CPU and no
+cycle stealing.
 
 The soft scroll register at 6804h works on the playfield. Bits 0 to 3 shift it
 right and bits 4 to 6 move it up. Bit 7 extends the border over the first 16
