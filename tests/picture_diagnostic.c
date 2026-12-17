@@ -306,15 +306,15 @@ static void period_test(void)
     gx4000 *machine = boot(&image);
     const uint64_t first = wait_frame(machine, 1, &frame);
     const uint64_t second = wait_frame(machine, 2, &frame);
-    expect_colour(&frame, 767, 263, blue);
-    expect_colour(&frame, 63, 264, blue);
-    expect_colour(&frame, 64, 264, black);
     for (unsigned y = 0; y < frame.height; ++y)
         for (unsigned x = 0; x < frame.width; ++x) {
             const bool unreached = y > 264 || (y == 264 && x >= 64);
             const bool display = inside((rectangle){64, 704, 22, 222}, x, y);
             expect_colour(&frame, x, y, unreached ? black : display ? red : blue);
         }
+    expect_colour(&frame, 767, 263, blue);
+    expect_colour(&frame, 63, 264, blue);
+    expect_colour(&frame, 64, 264, black);
     CHECK(second - first == 295 * PERIOD_TICKS);
     CHECK(wait_frame(machine, 3, &frame) - second == 295 * PERIOD_TICKS);
     gx4000_destroy(machine);
