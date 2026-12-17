@@ -19,13 +19,14 @@ steps below have not been tried with these files.
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
 2. Extract the archive into its own folder. To check the core, the core info
    file and all nine cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
-3. Open RetroArch and find its cores folder in **Settings → Directory →
-   Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
-   RetroArch and select the core under **Main Menu → Load Core**. The
-   core may be listed by filename. For the core's name, also copy
-   `geeks4k_libretro.info` into RetroArch's Core Info directory, shown under
-   **Settings → Directory → Core Info**, and restart. If that directory is not
-   writable, skip the file. The core still loads.
+3. Open RetroArch and note its cores folder in **Settings → Directory →
+   Cores** and its core info folder in **Settings → Directory → Core Info**.
+   Close RetroArch. Copy `geeks4k_libretro.so` into the cores folder and
+   `geeks4k_libretro.info` into the core info folder. If the core info folder
+   holds a `core_info.cache` file, delete it, or RetroArch may keep showing the
+   core by filename. If the core info folder is not writable, skip both of
+   those; the core still loads. Start RetroArch and select the core under
+   **Main Menu → Load Core**.
 4. In **Main Menu → Load Content**, browse to an extracted `.cpr` file
    and select the current core if prompted. Use a folder RetroArch can read,
    such as Downloads. The bundled cartridges boot without a BIOS file.

@@ -34,7 +34,7 @@ one place.
   specification and a 6128 Plus use page 3 for select 7. The GX4000 case rests
   on documentation and not on a measurement.
 
-None of this DMA interrupt behaviour was measured on hardware.
+None of the following DMA interrupt behaviour was measured on hardware.
 
 - The sound list interrupts follow the Arnold V specification 1.4.
 - Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it

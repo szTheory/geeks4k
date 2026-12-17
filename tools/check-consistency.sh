@@ -251,6 +251,12 @@ for phrase in $phrases; do
     IFS='|'
 done
 IFS=$oldifs
+# The phrase above would still match with the negation deleted.
+for f in "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    norm "$f" | grep -Eq 'None of (this|the following) DMA interrupt behaviour was measured' ||
+        fail "$f does not say the DMA interrupt behaviour is unmeasured"
+done
 if [ -f "$notes" ] && [ -n "$version" ]; then
     found=$(norm "$notes" | grep -Eo 'This is geeks4k version [0-9]+\.[0-9]+\.[0-9]+' || true)
     if [ -z "$found" ]; then
