@@ -584,7 +584,14 @@ static void test_scroll(const retro_core *core, const char *path)
     } literals[] = {
         {1, 32, 0, R}, {1, 0, 24, R}, {1, 639, 24, R}, {1, 8, 100, G},
         {2, 0, 24, B}, {2, 5, 24, R}, {2, 20, 24, R}, {2, 634, 24, K}, {2, 639, 24, R},
-        {3, 14, 24, B}, {3, 15, 24, R}
+        {3, 14, 24, B}, {3, 15, 24, R},
+        {4, 15, 24, B}, {4, 30, 24, R}, {4, 8, 100, B}, {4, 16, 100, G},
+        {5, 15, 24, B}, {5, 16, 24, K}, {5, 32, 0, R},
+        {6, 48, 5, R}, {6, 0, 199, R},
+        {7, 54, 7, R},
+        {8, 40, 0, R}, {8, 69, 40, R}, {8, 85, 45, R},
+        {9, 96, 11, R}, /* Inference: see the native test. */
+        {11, 0, 0, B}, {11, 40, 0, R}
     };
     const size_t count = sizeof(literals) / sizeof(*literals);
     uint8_t content[MAX_FIXTURE];
@@ -610,6 +617,12 @@ static void test_scroll(const retro_core *core, const char *path)
         }
     }
     CHECK(checked == count);
+    core->reset(); /* The last stage left the register set. */
+    run(core, 3);
+    expect_host_pixel(32, 0, R);
+    expect_host_pixel(0, 24, R);
+    expect_host_pixel(15, 24, R);
+    expect_host_pixel(8, 100, G);
     core->unload_game();
     gx4000_destroy(native);
     test_screen_split(core, path, SCROLL_RUNS);

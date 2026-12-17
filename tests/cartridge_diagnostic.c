@@ -592,6 +592,10 @@ static fixture make_scroll_cartridge(void)
     store_byte(&code, 0xc0f1, 0x01); /* (15, 24) */
     store_byte(&code, 0xc13f, 0x21); /* (634, 24) and (639, 24) */
     store_byte(&code, 0xd7d0, 0x80); /* Row 25, raster 2: below the window */
+    /* The split screen, SSA=&2000: C000h above becomes 8000h. */
+    store_byte(&code, 0x9808, 0x80); /* Row 0, raster 3, x=64 */
+    store_byte(&code, 0x805a, 0x80); /* Row 1, raster 0, x=80 */
+    store_byte(&code, 0x885c, 0x80); /* Row 1, raster 1, x=96 */
 
     crtc_write(&code, 0, 63);
     crtc_write(&code, 2, 46);
@@ -609,6 +613,25 @@ static fixture make_scroll_cartridge(void)
     scroll_show(&code, 2);
     store_byte(&code, 0x6804, 0x0f);
     scroll_show(&code, 3);
+    store_byte(&code, 0x6804, 0x8f);
+    scroll_show(&code, 4);
+    store_byte(&code, 0x6804, 0x80);
+    scroll_show(&code, 5);
+    store_byte(&code, 0x6804, 0x30);
+    scroll_show(&code, 6);
+    store_byte(&code, 0x6804, 0x70);
+    scroll_show(&code, 7);
+    store_byte(&code, 0x6801, 39); /* Row 4, raster 7: a row boundary */
+    store_byte(&code, 0x6802, 0x20);
+    store_byte(&code, 0x6803, 0x00);
+    store_byte(&code, 0x6804, 0xb5);
+    scroll_show(&code, 8);
+    store_byte(&code, 0x6801, 10); /* Row 1, raster 2 */
+    store_byte(&code, 0x6804, 0x60);
+    scroll_show(&code, 9);
+    store_byte(&code, 0x6801, 0);
+    store_byte(&code, 0x6804, 0xb5); /* Still set when the test resets. */
+    scroll_show(&code, 11);
 
     const uint8_t stop[] = {0xf3, 0x76}; /* DI; HALT */
     append(&code, stop, sizeof(stop));
@@ -2917,6 +2940,37 @@ static void expect_shifted(const gx4000_frame *frame, const uint8_t *base, unsig
     }
 }
 
+static unsigned frame_rgb(const uint8_t *rgb, unsigned x, unsigned y)
+{
+    const uint8_t *pixel = rgb + y * GX4000_RGB_STRIDE + x * 3;
+    return (unsigned)pixel[0] << 16 | (unsigned)pixel[1] << 8 | pixel[2];
+}
+
+/* The wider border over the base frame moved right by h. The sprite line is
+ * left to the literals when the playfield moves, since the sprite does not. */
+static void expect_masked(const gx4000_frame *frame, const uint8_t *base, unsigned h)
+{
+    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y) {
+        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x) {
+            if (x < 16)
+                expect_rgb(frame, x, y, SCROLL_B);
+            else if (h == 0 || y != 100)
+                expect_rgb(frame, x, y, frame_rgb(base, x - h, y));
+        }
+    }
+}
+
+/* Line y shows unscrolled line y + v, except where either holds the sprite. */
+static void expect_raised(const gx4000_frame *frame, const uint8_t *base, unsigned v)
+{
+    for (unsigned y = 0; y + v < GX4000_VIDEO_HEIGHT; ++y) {
+        if (y == 100 || y + v == 100)
+            continue;
+        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x)
+            expect_rgb(frame, x, y, frame_rgb(base, x, y + v));
+    }
+}
+
 static void scroll_native_test(const char *path)
 {
     const fixture image = read_fixture(path);
@@ -2959,6 +3013,80 @@ static void scroll_native_test(const char *path)
     expect_rgb(&frame, 30, 24, SCROLL_R);
     expect_rgb(&frame, 8, 100, SCROLL_G);
     expect_shifted(&frame, base, 15);
+
+    scroll_stage(machine, 4, &frame); /* 8Fh */
+    expect_rgb(&frame, 0, 24, SCROLL_B);
+    expect_rgb(&frame, 14, 24, SCROLL_B);
+    expect_rgb(&frame, 15, 24, SCROLL_B);
+    expect_rgb(&frame, 16, 24, SCROLL_K);
+    expect_rgb(&frame, 30, 24, SCROLL_R);
+    expect_rgb(&frame, 8, 100, SCROLL_B);
+    expect_rgb(&frame, 15, 100, SCROLL_B);
+    expect_rgb(&frame, 16, 100, SCROLL_G);
+    expect_rgb(&frame, 23, 100, SCROLL_G);
+    expect_masked(&frame, base, 15);
+
+    scroll_stage(machine, 5, &frame); /* 80h */
+    expect_rgb(&frame, 0, 24, SCROLL_B);
+    expect_rgb(&frame, 15, 24, SCROLL_B);
+    expect_rgb(&frame, 16, 24, SCROLL_K);
+    expect_rgb(&frame, 32, 0, SCROLL_R);
+    expect_rgb(&frame, 634, 24, SCROLL_R);
+    expect_rgb(&frame, 639, 24, SCROLL_R);
+    expect_rgb(&frame, 8, 100, SCROLL_B);
+    expect_rgb(&frame, 16, 100, SCROLL_G);
+    expect_masked(&frame, base, 0);
+
+    scroll_stage(machine, 6, &frame); /* 30h */
+    expect_rgb(&frame, 35, 0, SCROLL_R);
+    expect_rgb(&frame, 39, 4, SCROLL_R);
+    expect_rgb(&frame, 48, 5, SCROLL_R); /* First line from the next row */
+    expect_rgb(&frame, 50, 7, SCROLL_R);
+    expect_rgb(&frame, 51, 8, SCROLL_R);
+    expect_rgb(&frame, 0, 21, SCROLL_R);
+    expect_rgb(&frame, 0, 199, SCROLL_R);
+    expect_rgb(&frame, 8, 97, SCROLL_K);
+    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_raised(&frame, base, 3);
+
+    scroll_stage(machine, 7, &frame); /* 70h */
+    expect_rgb(&frame, 39, 0, SCROLL_R);
+    expect_rgb(&frame, 48, 1, SCROLL_R);
+    expect_rgb(&frame, 54, 7, SCROLL_R);
+    expect_rgb(&frame, 0, 195, SCROLL_R);
+    expect_rgb(&frame, 0, 199, SCROLL_K);
+    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_raised(&frame, base, 7);
+
+    scroll_stage(machine, 8, &frame); /* B5h, split after line 39 */
+    expect_rgb(&frame, 0, 0, SCROLL_B);
+    expect_rgb(&frame, 40, 0, SCROLL_R);
+    expect_rgb(&frame, 15, 39, SCROLL_B);
+    expect_rgb(&frame, 0, 40, SCROLL_B);
+    expect_rgb(&frame, 64, 40, SCROLL_K);
+    expect_rgb(&frame, 69, 40, SCROLL_R);
+    expect_rgb(&frame, 85, 45, SCROLL_R);
+    expect_rgb(&frame, 69, 43, SCROLL_K);
+
+    scroll_stage(machine, 9, &frame); /* 60h, split after line 10 */
+    expect_rgb(&frame, 38, 0, SCROLL_R);
+    /* Inference, not measured on hardware: MAME and Caprice32 carry into
+     * SSA + R1 here and CPCEC does not. If hardware proves to follow CPCEC,
+     * (96,11) becomes K, and this literal (here and in the libretro test)
+     * changes together with the renderer. */
+    expect_rgb(&frame, 96, 11, SCROLL_R);
+
+    scroll_stage(machine, 11, &frame); /* B5h, split off */
+    expect_rgb(&frame, 0, 0, SCROLL_B);
+    expect_rgb(&frame, 40, 0, SCROLL_R);
+    expect_rgb(&frame, 15, 100, SCROLL_B);
+    expect_rgb(&frame, 16, 100, SCROLL_G);
+
+    CHECK(gx4000_reset(machine));
+    first_frame(machine, &frame);
+    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y)
+        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x)
+            expect_rgb(&frame, x, y, frame_rgb(base, x, y));
 
     gx4000_destroy(machine);
     puts("authored ASIC soft scroll verified");
