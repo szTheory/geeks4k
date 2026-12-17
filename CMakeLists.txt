@@ -45,7 +45,7 @@ if(BUILD_TESTING)
     add_test(NAME gx4000_dma_irq_timing COMMAND sound_dma_diagnostic dma-irq-timing)
     add_test(NAME gx4000_rom_select COMMAND cartridge_diagnostic rom-select)
     foreach(picture_case size position clip sprites period vsync hsync arming replay
-            extremes)
+            extremes lines ticks sprite-area late-arming)
         add_test(NAME gx4000_picture_${picture_case}
             COMMAND picture_diagnostic ${picture_case})
     endforeach()
@@ -126,6 +126,8 @@ if(BUILD_TESTING)
             "${libretro_timing_fixture}")
         set_tests_properties(gx4000_libretro_timing PROPERTIES TIMEOUT 30)
         set_tests_properties(gx4000_libretro_timing_replay PROPERTIES TIMEOUT 120)
+        add_test(NAME gx4000_doc_claims
+            COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/doc_claims.sh")
         add_test(NAME gx4000_release_tooling
             COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_tooling.sh"
             "$<TARGET_FILE_DIR:geeks4k_libretro>")

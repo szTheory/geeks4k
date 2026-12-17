@@ -1,5 +1,5 @@
 /* Picture placement, border, sprite clipping, frame cadence, arming and replay
- * cases. Each expected value follows from PIC-02 to PIC-06 or HOST-02 by the
+ * cases. Each expected value follows from PIC-01 to PIC-06 or HOST-02 by the
  * derivation beside it. */
 #include "diagnostic.h"
 #include "fixture.h"
@@ -11,7 +11,8 @@ enum {
     FORCED_TICKS = 352 * PERIOD_TICKS,
     FRAME_DEADLINE = 16 * FORCED_TICKS,
     STAGE = 0x3000,
-    REPLAY_FRAMES = 8
+    REPLAY_FRAMES = 8,
+    TALL_LINES = 232
 };
 
 typedef struct {
@@ -76,28 +77,34 @@ static fixture make_picture_cartridge(timing t)
     return finish(&code);
 }
 
-/* The standard picture with two sprites that each hang over a display edge.
- * Sprite 0 is at (632, 192) and sprite 1 at (-8, 100), both unscaled, with
- * every texel in pen 1 green. */
-static fixture make_sprite_cartridge(void)
+/* Unscaled sprites with every texel in pen 1 green. Each row of attributes is
+ * X low, X high, Y low, Y high and the magnification byte. */
+static fixture make_sprites(timing t, const uint8_t attributes[][5], unsigned count)
 {
     fixture code = {0};
     picture_start(&code);
     map_asic(&code);
     store_byte(&code, 0x6422, 0x00);
     store_byte(&code, 0x6423, 0x0f);
-    for (unsigned texel = 0; texel < 512; ++texel)
+    for (unsigned texel = 0; texel < 256 * count; ++texel)
         store_byte(&code, (uint16_t)(0x4000 + texel), 1);
+    for (unsigned sprite = 0; sprite < count; ++sprite)
+        for (unsigned byte = 0; byte < 5; ++byte)
+            store_byte(&code, (uint16_t)(0x6000 + 8 * sprite + byte),
+                       attributes[sprite][byte]);
+    picture_timing(&code, &t);
+    return finish(&code);
+}
+
+/* The standard picture with two sprites that each hang over a display edge.
+ * Sprite 0 is at (632, 192) and sprite 1 at (-8, 100). */
+static fixture make_sprite_cartridge(void)
+{
     static const uint8_t attributes[2][5] = {
         {0x78, 0x02, 0xc0, 0x00, 0x05},
         {0xf8, 0x03, 0x64, 0x00, 0x05}
     };
-    for (unsigned sprite = 0; sprite < 2; ++sprite)
-        for (unsigned byte = 0; byte < 5; ++byte)
-            store_byte(&code, (uint16_t)(0x6000 + 8 * sprite + byte),
-                       attributes[sprite][byte]);
-    picture_timing(&code, &standard);
-    return finish(&code);
+    return make_sprites(standard, attributes, 2);
 }
 
 static bool is_colour(const gx4000_frame *frame, unsigned x, unsigned y, colour c)
@@ -130,6 +137,15 @@ static void expect_all(const gx4000_frame *frame, colour c)
     for (unsigned y = 0; y < frame->height; ++y)
         for (unsigned x = 0; x < frame->width; ++x)
             expect_colour(frame, x, y, c);
+}
+
+static unsigned count_colour(const gx4000_frame *frame, colour c)
+{
+    unsigned count = 0;
+    for (unsigned y = 0; y < frame->height; ++y)
+        for (unsigned x = 0; x < frame->width; ++x)
+            count += is_colour(frame, x, y, c);
+    return count;
 }
 
 /* Advance 4 ticks, one CRTC character, at a time until the numbered frame is
@@ -254,12 +270,158 @@ static void sprite_test(void)
     expect_colour(&frame, 703, 239, blue);
     expect_colour(&frame, 695, 231, red);
 
-    unsigned count = 0;
-    for (unsigned y = 0; y < frame.height; ++y)
-        for (unsigned x = 0; x < frame.width; ++x)
-            count += is_colour(&frame, x, y, green);
-    CHECK(count == 8 * 8 + 8 * 16);
+    CHECK(count_colour(&frame, green) == 8 * 8 + 8 * 16);
     gx4000_destroy(machine);
+}
+
+/* PIC-06: the display area a sprite is clipped to is the one R1 and R6 give,
+ * not a fixed 640x200. */
+static void sprite_area_test(void)
+{
+    gx4000_frame frame;
+
+    /* R1 = 20 and R6 = 10: display x 0..319 and y 0..79. A sprite at (312, 72)
+     * keeps 8x8, at canvas x 376..383, y 111..118. */
+    static const uint8_t corner[1][5] = {{0x38, 0x01, 0x48, 0x00, 0x05}};
+    timing t = standard;
+    t.r1 = 20;
+    t.r6 = 10;
+    fixture image = make_sprites(t, corner, 1);
+    gx4000 *machine = boot(&image);
+    wait_frame(machine, 2, &frame);
+    expect_colour(&frame, 376, 111, green);
+    expect_colour(&frame, 383, 118, green);
+    expect_colour(&frame, 375, 111, red);
+    expect_colour(&frame, 384, 118, blue);
+    expect_colour(&frame, 383, 119, blue);
+    CHECK(count_colour(&frame, green) == 8 * 8);
+    gx4000_destroy(machine);
+
+    /* R6 = 29: display y 0..231. A sprite at (100, 216) is whole, at canvas x
+     * 164..179, y 255..270. One at (200, 224) keeps 8 rows, y 263..270. */
+    static const uint8_t low[2][5] = {
+        {0x64, 0x00, 0xd8, 0x00, 0x05},
+        {0xc8, 0x00, 0xe0, 0x00, 0x05}
+    };
+    t = standard;
+    t.r6 = 29;
+    image = make_sprites(t, low, 2);
+    machine = boot(&image);
+    wait_frame(machine, 2, &frame);
+    expect_colour(&frame, 164, 255, green);
+    expect_colour(&frame, 179, 270, green);
+    expect_colour(&frame, 264, 263, green);
+    expect_colour(&frame, 279, 270, green);
+    expect_colour(&frame, 264, 271, blue);
+    CHECK(count_colour(&frame, green) == 16 * 16 + 16 * 8);
+    gx4000_destroy(machine);
+}
+
+/* R12 = 2Ch gives a 32K screen, so 29 rows of 40 characters do not repeat: the
+ * first 1024 characters are at &8000 and the rest at &C000, with the raster line
+ * in address bits 11 to 13. */
+static uint16_t overscan_address(unsigned line, unsigned column)
+{
+    const unsigned character = line / 8 * 40 + column;
+    return (uint16_t)((character < 1024 ? 0x8000 : 0xc000) + line % 8 * 0x800 +
+                      character % 1024 * 2);
+}
+
+/* Each of the 232 lines carries its number plus 1, in pen 1 green, in its first
+ * and its last 8 dots. */
+static fixture make_numbered_cartridge(timing t)
+{
+    fixture code = {0};
+    picture_start(&code);
+    out_byte(&code, 0x7f, 0x01);
+    out_byte(&code, 0x7f, 0x52);
+    for (unsigned line = 0; line < TALL_LINES; ++line) {
+        store_byte(&code, overscan_address(line, 0), (uint8_t)(line + 1));
+        store_byte(&code, (uint16_t)(overscan_address(line, 39) + 1),
+                   (uint8_t)(line + 1));
+    }
+    picture_timing(&code, &t);
+    crtc_write(&code, 12, 0x2c);
+    return finish(&code);
+}
+
+/* Screen line L is canvas row top + L, x 64..703. */
+static void expect_numbered_lines(const gx4000_frame *frame, unsigned top)
+{
+    for (unsigned y = 0; y < frame->height; ++y)
+        for (unsigned x = 0; x < frame->width; ++x) {
+            colour expected = blue;
+            if (inside((rectangle){64, 704, top, top + TALL_LINES}, x, y)) {
+                const unsigned dot = x < 72 ? x - 64 : x >= 696 ? x - 696 : 8;
+                expected = dot < 8 && ((y - top + 1) & (0x80u >> dot)) != 0
+                               ? green : red;
+            }
+            expect_colour(frame, x, y, expected);
+        }
+}
+
+/* PIC-01: every line of a 232-line, 40-character screen is on the canvas, once,
+ * across standard sync: R3 = 8Eh or 0Eh (0 is a width of 16) and R7 = 30 to 32
+ * in a 312-line frame. V = 8 * R7 and y = L - V + 312 - 33. */
+static void lines_test(void)
+{
+    static const struct {
+        uint8_t r3, r7;
+        unsigned top;
+    } cases[] = {
+        {0x8e, 30, 39}, {0x8e, 31, 31}, {0x8e, 32, 23},
+        {0x0e, 30, 39}, {0x0e, 32, 23}
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(*cases); ++i) {
+        timing t = standard;
+        t.r3 = cases[i].r3;
+        t.r6 = 29;
+        t.r7 = cases[i].r7;
+        const fixture image = make_numbered_cartridge(t);
+        gx4000 *machine = boot(&image);
+        gx4000_frame frame;
+        const uint64_t second = wait_frame(machine, 2, &frame);
+        expect_numbered_lines(&frame, cases[i].top);
+        CHECK(wait_frame(machine, 3, &frame) - second == 312 * PERIOD_TICKS);
+        expect_numbered_lines(&frame, cases[i].top);
+        gx4000_destroy(machine);
+    }
+}
+
+/* The ticks between presentations, once the picture is under way. */
+static void expect_interval(timing t, uint64_t ticks)
+{
+    const fixture image = make_picture_cartridge(t);
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    uint64_t previous = wait_frame(machine, 2, &frame);
+    for (unsigned n = 3; n <= 4; ++n) {
+        const uint64_t tick = wait_frame(machine, n, &frame);
+        CHECK(tick - previous == ticks);
+        previous = tick;
+    }
+    gx4000_destroy(machine);
+}
+
+/* PIC-04: the 295 and 352 limits count periods of 256 ticks whatever the guest
+ * line length, and the VSYNC minimum counts 3 guest lines whatever its time. */
+static void ticks_test(void)
+{
+    /* R0 = 127: a line is 512 ticks. (19 + 1) * 8 = 160 lines are 320 periods,
+     * long enough although only 160 lines. */
+    const timing wide = {127, 40, 46, 0x8e, 19, 0, 25, 10, 7};
+    expect_interval(wide, 320 * PERIOD_TICKS);
+
+    /* R0 = 31: a line is 128 ticks and 312 lines are 156 periods, too short
+     * although over 295 lines. Every second VSYNC is accepted. Its 3 lines are
+     * only 1.5 periods, and enough. */
+    const timing narrow = {31, 40, 20, 0x3e, 38, 0, 25, 30, 7};
+    expect_interval(narrow, 312 * PERIOD_TICKS);
+
+    /* R0 = 127 with 2 lines of VSYNC: 4 periods, but too few lines. */
+    timing t = wide;
+    t.r3 = 0x2e;
+    expect_interval(t, FORCED_TICKS);
 }
 
 /* The first y above 0 in column 384 that is red under a row that is not. */
@@ -672,6 +834,105 @@ static void arming_test(void)
     gx4000_destroy(machine);
 }
 
+/* R1 is non-zero for the few microseconds between two writes, far from
+ * VSYNC. */
+static fixture make_brief_arming_cartridge(void)
+{
+    fixture code = {0};
+    timing t = standard;
+    t.r1 = 0;
+    picture_start(&code);
+    picture_timing(&code, &t);
+    wait_vsync_edges(&code, 2);
+    ay_wait_loops(&code, 2000); /* About 14 ms, into the next picture. */
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 1, 0);
+    enter_stage(&code, 1);
+    return finish(&code);
+}
+
+/* Unarmed with standard sync, so border is drawn, then with neither sync for
+ * longer than 352 periods, then armed. */
+static fixture make_dark_arming_cartridge(void)
+{
+    fixture code = {0};
+    timing t = standard;
+    t.r1 = 0;
+    picture_start(&code);
+    picture_timing(&code, &t);
+    wait_vsync_edges(&code, 4);
+    crtc_write(&code, 2, 100);
+    crtc_write(&code, 7, 127);
+    ay_wait_loops(&code, 8000); /* About 56 ms. */
+    crtc_write(&code, 1, 40);
+    return finish(&code);
+}
+
+/* (7 + 1) * 8 = 64 lines with VSYNC at line 32. Stage 1 is stored just after a
+ * VSYNC edge, and R1 is made non-zero at once. */
+static fixture make_short_arming_cartridge(void)
+{
+    fixture code = {0};
+    const timing t = {63, 0, 46, 0x8e, 7, 0, 8, 4, 7};
+    picture_start(&code);
+    picture_timing(&code, &t);
+    wait_vsync_edges(&code, 4);
+    store_byte(&code, STAGE, 1);
+    crtc_write(&code, 1, 40);
+    return finish(&code);
+}
+
+/* PIC-03 to PIC-05 around the first presentation. */
+static void late_arming_test(void)
+{
+    gx4000_frame frame;
+
+    /* R1 = 40 alone does not arm. R6 has 7 bits, so 80h is zero rows. */
+    static const uint8_t no_rows[] = {0x00, 0x80};
+    for (unsigned i = 0; i < 2; ++i) {
+        timing t = standard;
+        t.r6 = no_rows[i];
+        const fixture image = make_picture_cartridge(t);
+        gx4000 *machine = boot(&image);
+        CHECK(gx4000_advance(machine, 4 * FORCED_TICKS));
+        CHECK(!gx4000_get_frame(machine, &frame));
+        gx4000_destroy(machine);
+    }
+
+    /* Having had both non-zero is enough, however briefly. */
+    fixture image = make_brief_arming_cartridge();
+    gx4000 *machine = boot(&image);
+    reach_stage(machine, 1);
+    CHECK(gx4000_get_frame(machine, &frame));
+    expect_all(&frame, blue);
+    const uint64_t number = frame.number;
+    CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+    CHECK(gx4000_get_frame(machine, &frame) && frame.number > number);
+    gx4000_destroy(machine);
+
+    /* The first frame holds only what was reached since the last retrace,
+     * presented or not: here nothing. */
+    image = make_dark_arming_cartridge();
+    machine = boot(&image);
+    wait_frame(machine, 1, &frame);
+    expect_all(&frame, black);
+    gx4000_destroy(machine);
+
+    /* The 295 periods run from a presentation, and there has been none: the
+     * VSYNC under way when R1 arrives is accepted although one passed 64 lines
+     * before. */
+    image = make_short_arming_cartridge();
+    machine = boot(&image);
+    while (gx4000_diagnostic_ram(machine, STAGE) != 1) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+    }
+    CHECK(!gx4000_get_frame(machine, &frame));
+    const uint64_t armed = gx4000_diagnostic_ticks(machine);
+    CHECK(wait_frame(machine, 1, &frame) - armed < 64 * PERIOD_TICKS);
+    gx4000_destroy(machine);
+}
+
 typedef struct {
     uint64_t number, tick;
     unsigned width, height;
@@ -773,6 +1034,14 @@ int main(int argc, char **argv)
         replay_test();
     else if (strcmp(argv[1], "extremes") == 0)
         extremes_test();
+    else if (strcmp(argv[1], "lines") == 0)
+        lines_test();
+    else if (strcmp(argv[1], "ticks") == 0)
+        ticks_test();
+    else if (strcmp(argv[1], "sprite-area") == 0)
+        sprite_area_test();
+    else if (strcmp(argv[1], "late-arming") == 0)
+        late_arming_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;
