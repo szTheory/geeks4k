@@ -257,6 +257,14 @@ for f in "$guide" "$notes"; do
     norm "$f" | grep -Eq 'None of (this|the following) DMA interrupt behaviour was measured' ||
         fail "$f does not say the DMA interrupt behaviour is unmeasured"
 done
+for f in "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    norm "$f" | grep -qF 'None of the following soft scroll behaviour was measured' ||
+        fail "$f does not say the soft scroll behaviour is unmeasured"
+done
+for sentence in 'None of this DMA interrupt behaviour was measured' 'None of this was measured'; do
+    norm README.md | grep -qF -- "$sentence" || fail "README.md does not say: $sentence"
+done
 if [ -f "$notes" ] && [ -n "$version" ]; then
     found=$(norm "$notes" | grep -Eo 'This is geeks4k version [0-9]+\.[0-9]+\.[0-9]+' || true)
     if [ -z "$found" ]; then

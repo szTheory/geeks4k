@@ -37,7 +37,7 @@ one place.
 None of the following DMA interrupt behaviour was measured on hardware.
 
 - The sound list interrupts follow the Arnold V specification 1.4.
-- Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it
+- Bit 0 of the interrupt vector register at 6805h is 1 at reset, so software must clear a DMA interrupt itself unless it
   writes a 0 there.
 - Clearing only the served source on automatic clear is an inference.
 - Keeping a pending interrupt through STOP and channel disable, and changing
