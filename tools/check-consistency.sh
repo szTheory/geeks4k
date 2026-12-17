@@ -211,6 +211,9 @@ if [ "$list_ok" -eq 1 ] && [ -f "$guide" ]; then
             fail "guide does not say: all $word cartridges"
         norm README.md | grep -qF -- "$word authored cartridges" ||
             fail "README.md does not say: $word authored cartridges"
+        # The release notes start a sentence with the count, so ignore case.
+        norm docs/release-notes.md | grep -qiF -- "$word authored cartridges" ||
+            fail "docs/release-notes.md does not say: $word authored cartridges"
     fi
 
     # --- Section: scripts use the list and the runner -----------------------

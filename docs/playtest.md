@@ -91,9 +91,16 @@ the core info file and the cartridges.
   at a constant level. It is for checking independent control of three
   channels in the headless test.
 - `libretro-dma-irq.cpr` is silent. It takes sound list interrupts on all
-  three channels and draws 23 rows of small red dot patterns in two narrow
-  columns at the upper left, running down most of the screen. Each row records
-  which handler ran and what the control register read.
+  three channels and draws 23 character rows of red dot patterns in two narrow
+  columns at the upper left. Some rows are written by interrupt handlers and
+  others by the main program at checkpoints, and each row records which of them
+  wrote it and what the control register read. Rows are 8 lines tall and touch
+  each other, so identical neighbouring rows look like one block, and the right
+  column has gaps where the register read zero. It passes if the left column
+  reaches from the top of the picture to a little above the bottom edge and
+  stays, with no input needed. A black screen, or columns that stop well short,
+  is a failure. This shows that the run finished. The headless test checks the
+  individual records.
 - `libretro-scroll.cpr` is silent. In about a second it steps the soft scroll
   register through horizontal, vertical and border settings, two screen splits
   and a briefly narrower screen with taller characters, with red dots jumping
@@ -248,7 +255,7 @@ to a bit clears that interrupt. The interrupt vector is bits 7 to 3 of the
 interrupt vector register followed by 0, 2, 4 or 6 for channel 2, channel 1,
 channel 0 and the raster interrupt. The raster interrupt is served first, then
 channel 2, 1 and 0. With bit 0 of that register at 0, the acknowledge clears a
-DMA interrupt. Addresses 6C00h to 6C0Eh read FFh and do not mirror the control
+DMA interrupt. Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it writes a 0 there. Addresses 6C00h to 6C0Eh read FFh and do not mirror the control
 register. None of this DMA interrupt behaviour was measured on hardware. It
 follows the Arnold V specification 1.4. Clearing only the served source on
 automatic clear is an inference. Keeping a pending interrupt through STOP and

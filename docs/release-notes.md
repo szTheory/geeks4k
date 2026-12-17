@@ -37,6 +37,8 @@ one place.
 None of this DMA interrupt behaviour was measured on hardware.
 
 - The sound list interrupts follow the Arnold V specification 1.4.
+- Bit 0 is 1 at reset, so software must clear a DMA interrupt itself unless it
+  writes a 0 there.
 - Clearing only the served source on automatic clear is an inference.
 - Keeping a pending interrupt through STOP and channel disable, and changing
   nothing on an ASIC relock, are this project's choices.
