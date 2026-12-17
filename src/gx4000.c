@@ -41,6 +41,8 @@ typedef struct {
     unsigned start_row;
     uint16_t next_split_address;
     bool split_pending;
+    uint8_t hscroll;   /* Horizontal soft scroll latched for this line. */
+    uint8_t carry[16]; /* Unshifted pens of the previous character. */
     unsigned front;
     uint64_t frame_number;
     uint64_t frame_start;
@@ -335,9 +337,19 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
     const unsigned ma = crtc->start + (row - crtc->start_row) * crtc->reg[1] + column;
     const uint16_t address = screen_address(ma, line % character_height);
     uint8_t pens[16];
+    if (column == 0) {
+        crtc->hscroll = hw->asic.sscr & 15;
+        memset(crtc->carry, 16, sizeof(crtc->carry));
+    }
     if (visible) {
+        uint8_t fetched[16];
         for (unsigned dot = 0; dot < 16; ++dot)
-            pens[dot] = pixel_pen(hw->video_mode, hw->ram[address + dot / 8], dot % 8);
+            fetched[dot] = pixel_pen(hw->video_mode, hw->ram[address + dot / 8], dot % 8);
+        /* Shift the playfield right before the sprites are drawn over it. */
+        const unsigned shift = crtc->hscroll;
+        memcpy(pens, crtc->carry + 16 - shift, shift);
+        memcpy(pens + shift, fetched, 16 - shift);
+        memcpy(crtc->carry, fetched, sizeof(fetched));
         gx4000_asic_overlay(&hw->asic, column * 16, line, pens);
     } else {
         memset(pens, 16, sizeof(pens));

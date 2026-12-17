@@ -33,6 +33,7 @@ typedef struct {
     uint8_t pri;
     uint8_t split_line;
     uint16_t split_address;
+    uint8_t sscr; /* Soft scroll: bits 0-3 right, 4-6 up, 7 wider border. */
     uint8_t ivr;
     bool raster_pending;
     bool raster_acknowledged;

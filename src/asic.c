@@ -72,6 +72,8 @@ void gx4000_asic_write(gx4000_asic *asic, uint16_t address, uint8_t value)
         asic->split_address = ((value & 63) << 8) | (asic->split_address & 0xff);
     } else if (address == 0x6803) {
         asic->split_address = (asic->split_address & 0x3f00) | value;
+    } else if (address == 0x6804) {
+        asic->sscr = value;
     } else if (address == 0x6805) {
         asic->ivr = value;
     } else if (address >= 0x6c00 && address < 0x6c0c) {
