@@ -691,6 +691,47 @@ static fixture make_scroll_cartridge(void)
     return wrap_cartridge(&code, 0);
 }
 
+/* B5h written while unlocked, then the ASIC relocked. A cartridge of its own,
+ * so that the bundled scroll cartridge does not change. */
+static fixture make_scroll_relock_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3, halt = 0x76;
+    append(&code, &di, 1);
+    map_asic(&code);
+    out_byte(&code, 0x7f, 0x82);     /* Mode 2 */
+    store_byte(&code, 0x6402, 0xf0); /* Pen 1 bright red */
+    store_byte(&code, 0x6420, 0x0f); /* Border blue */
+    store_byte(&code, 0x6421, 0x00);
+    for (unsigned r = 0; r < 8; ++r) /* (32+r, r) */
+        store_byte(&code, (uint16_t)(0xc004 + r * 0x800), (uint8_t)(0x80 >> r));
+
+    crtc_write(&code, 0, 63);
+    crtc_write(&code, 2, 46);
+    crtc_write(&code, 3, 0x8e);
+    crtc_write(&code, 4, 38);
+    crtc_write(&code, 7, 30);
+    crtc_write(&code, 9, 7);
+    crtc_write(&code, 12, 0x30);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    wait_vsync_edges(&code, 2);
+
+    store_byte(&code, 0x6804, 0xb5);
+    scroll_show(&code, 1);
+    /* The unlock sequence of map_asic with 00h in place of CDh: a relock. */
+    const uint8_t relock[] = {
+        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0x00
+    };
+    for (size_t i = 0; i < sizeof(relock); ++i)
+        out_byte(&code, 0xbc, relock[i]);
+    scroll_show(&code, 2);
+    append(&code, &di, 1);
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
 static void store_words(fixture *code, uint16_t address, const uint16_t *words, size_t count)
 {
     for (size_t i = 0; i < count; ++i) {
@@ -3053,6 +3094,25 @@ static void scroll_mid_line(gx4000 *machine, gx4000_frame *frame)
     CHECK(gx4000_get_frame(machine, frame));
 }
 
+static void scroll_relock_test(void)
+{
+    const fixture image = make_scroll_relock_cartridge();
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+
+    for (unsigned stage = 1; stage <= 2; ++stage) { /* Unlocked, then locked */
+        scroll_stage(machine, stage, &frame);
+        CHECK(gx4000_diagnostic_asic_unlocked(machine) == (stage == 1));
+        expect_rgb(&frame, 0, 0, SCROLL_B);
+        expect_rgb(&frame, 15, 0, SCROLL_B);
+        expect_rgb(&frame, 35, 0, SCROLL_K);
+        expect_rgb(&frame, 40, 0, SCROLL_R);
+    }
+
+    gx4000_destroy(machine);
+    puts("authored soft scroll after ASIC relock verified");
+}
+
 static void scroll_native_test(const char *path)
 {
     const fixture image = read_fixture(path);
@@ -3195,6 +3255,7 @@ static void scroll_native_test(const char *path)
 
     gx4000_destroy(machine);
     puts("authored ASIC soft scroll verified");
+    scroll_relock_test();
 }
 
 /* Upper ROM select: the guest writes each value to port DFxx and copies the

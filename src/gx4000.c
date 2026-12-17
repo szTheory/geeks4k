@@ -327,7 +327,7 @@ static uint16_t screen_address(unsigned ma, unsigned raster)
 
 /* Soft scroll (6804h). The Arnold V specification 1.4 has bits 0-3 move the
  * screen right, bits 4-6 add to the scan line address and bit 7 extend the
- * border. The four points below go further than it does. None was measured on
+ * border. The five points below go further than it does. None was measured on
  * hardware; the emulators named were read as source, not run.
  * 1. Write timing is an inference, the specification being silent. Bits 4-6
  *    act from the next character drawn, as CPCEC, MAME, Caprice32 and Arnold
@@ -348,6 +348,9 @@ static uint16_t screen_address(unsigned ma, unsigned raster)
  *    screen. How the vertical carry meets the split address is unresolved.
  *    With the split on raster 7 - v to 6, v being bits 4-6, CPCEC draws the
  *    lower area one character row behind MAME and Caprice32, followed here.
+ * 5. Relock: the latched register keeps acting after the guest relocks the
+ *    ASIC. A partial MAME reading supports this, the specification question is
+ *    open and it is unmeasured.
  * Bit 7 covering sprites follows the specification's priority order, border
  * above sprites; MAME draws sprites over it. */
 static void draw_character(gx4000_hardware *hw, unsigned character_height)
@@ -698,6 +701,11 @@ gx4000_raster_irq gx4000_diagnostic_irq(const gx4000 *machine)
 unsigned gx4000_diagnostic_character(const gx4000 *machine)
 {
     return machine->hw.crtc.column;
+}
+
+bool gx4000_diagnostic_asic_unlocked(const gx4000 *machine)
+{
+    return machine->hw.asic.unlocked;
 }
 
 uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine)
