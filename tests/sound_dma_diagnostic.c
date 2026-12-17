@@ -38,9 +38,7 @@ static fixture make_dma_cartridge(void)
     fixture code = {0};
     const uint8_t di = 0xf3;
     append(&code, &di, 1);
-    crtc_write(&code, 0, 63);
-    crtc_write(&code, 2, 46);
-    crtc_write(&code, 3, 0x8e);
+    standard_sync(&code);
 
     /* Channel A is a 500 Hz tone. Only DMA sets its volume. */
     out_byte(&code, 0xf7, 0x82);
@@ -114,9 +112,7 @@ static fixture make_dma_list_cartridge(void)
     fixture code = {0};
     const uint8_t di = 0xf3, halt = 0x76;
     append(&code, &di, 1);
-    crtc_write(&code, 0, 63);
-    crtc_write(&code, 2, 46);
-    crtc_write(&code, 3, 0x8e);
+    standard_sync(&code);
 
     out_byte(&code, 0xf7, 0x82);
     ay_write(&code, 0, 125);
@@ -203,9 +199,11 @@ static fixture make_dma_channels_cartridge(void)
     fixture code = {0};
     const uint8_t di = 0xf3, halt = 0x76;
     append(&code, &di, 1);
-    crtc_write(&code, 0, 63);
-    crtc_write(&code, 2, 46);
-    crtc_write(&code, 3, 0x8e);
+    standard_sync(&code);
+    /* Keeps the line phase that the marker CHECK depends on. standard_sync
+     * adds three CRTC writes to R0, R2 and R3, each 16 us (64 ticks), so 48 us.
+     * These 16 NOPs add 16 us, together one 64 us line of 256 ticks. */
+    append_nops(&code, 16);
 
     /* Every tone and noise input is held high, so each register only sets a
      * level and the PCM is the sum of the three levels. */
@@ -1760,8 +1758,10 @@ static void dma_irq_native_test(const char *path)
 
 enum { DMA_IRQ_RASTERS = 0x9140, DMA_IRQ_DMAS = 0x9141 };
 
-/* A one-line frame on which PRI 100 is never reached, so only the list on
- * channel 0 interrupts, in IM 1. The INT is its third command. */
+/* PRI is line 100 of a 312-line frame. The test ends at the handler of the list
+ * INT in the first lines of the frame (tick 2152, about line 8),
+ * before line 100 is reached, so only the list on channel 0 interrupts,
+ * in IM 1. The INT is its third command. */
 static fixture make_dma_irq_slot_cartridge(void)
 {
     static const uint8_t zeros[64] = {0};
@@ -1785,9 +1785,7 @@ static fixture make_dma_irq_slot_cartridge(void)
     store_byte(&code, DMA_IRQ_COUNT, 0);
     store_words(&code, 0x4000, list, COUNT(list));
     map_asic(&code);
-    crtc_write(&code, 0, 63);
-    crtc_write(&code, 2, 46);
-    crtc_write(&code, 3, 0x8e);
+    standard_sync(&code);
     store_byte(&code, 0x6800, 100);
     out_byte(&code, 0x7f, 0x92); /* Drop a raster raised before PRI was set. */
     dma_channels_address(&code, 0, 0x4000);

@@ -39,6 +39,18 @@ void crtc_write(fixture *code, uint8_t reg, uint8_t value)
     append(code, instructions, sizeof(instructions));
 }
 
+/* 64 characters per line and (38 + 1) * (7 + 1) = 312 lines, with HSYNC at
+ * character 46 and VSYNC at line 240. */
+void standard_sync(fixture *code)
+{
+    crtc_write(code, 0, 63);
+    crtc_write(code, 2, 46);
+    crtc_write(code, 3, 0x8e);
+    crtc_write(code, 4, 38);
+    crtc_write(code, 7, 30);
+    crtc_write(code, 9, 7);
+}
+
 void out_byte(fixture *code, uint8_t high_port, uint8_t value)
 {
     const uint8_t instructions[] = {
@@ -183,6 +195,7 @@ fixture read_fixture(const char *path)
 void expect_pixel(const gx4000_frame *frame, unsigned x, unsigned y,
                   uint8_t r, uint8_t g, uint8_t b)
 {
+    CHECK(x < frame->width && y < frame->height);
     const uint8_t *rgb = frame->rgb + y * frame->stride + x * 3;
     if (rgb[0] != r || rgb[1] != g || rgb[2] != b) {
         fprintf(stderr, "pixel (%u,%u) got %02x%02x%02x, expected %02x%02x%02x\n",

@@ -55,6 +55,9 @@ static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
     crtc_write(&code, 12, 0x30); /* Video at &C000 */
     crtc_write(&code, 1, 40);    /* 640 mode-2 visible dots */
     crtc_write(&code, 6, 25);    /* 200 displayed scanlines */
+    crtc_write(&code, 2, 46);    /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);  /* Sync widths */
+    crtc_write(&code, 7, 30);    /* VSYNC begins at line 240 */
     out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output */
     ay_write(&code, 0, 125);    /* 1 MHz / (16 * 125) = 500 Hz */
     ay_write(&code, 7, 0x3e);   /* Tone A only, noise off, port A input */
@@ -105,6 +108,7 @@ static fixture make_ay_cartridge(void)
     fixture code = {0};
     const uint8_t disable_interrupts = 0xf3;
     append(&code, &disable_interrupts, 1);
+    standard_sync(&code);
     out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output */
 
     ay_write(&code, 7, 0x3f); /* All mixer inputs disabled; fixed volume is zero. */
@@ -578,8 +582,10 @@ static fixture make_timing_cartridge(void)
     out_byte(&code, 0x7f, 0x01); out_byte(&code, 0x7f, 0x4c); /* Bright red */
     crtc_write(&code, 0, 63);          /* 64 characters per line */
     crtc_write(&code, 1, 40);          /* 640 visible dots */
-    crtc_write(&code, 2, 40);
-    crtc_write(&code, 3, 0x10);        /* One scanline of VSYNC */
+    crtc_write(&code, 2, 46);          /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);        /* Sync widths */
+    /* 320 lines is deliberate, not standard: the cadence witness needs a guest
+     * frame longer than the 312-line host run. */
     crtc_write(&code, 4, 39);          /* 40 rows */
     crtc_write(&code, 5, 0);           /* No vertical adjustment */
     crtc_write(&code, 6, 25);          /* 200 visible scanlines */
@@ -1083,9 +1089,7 @@ static fixture make_wait_cartridge(wait_layout *layout)
     layout->row[WAIT_ROWS] = (uint16_t)code.size;
 
     /* Raster interrupts every 52 lines of 64 us. */
-    crtc_write(&code, 0, 63);
-    crtc_write(&code, 2, 46);
-    crtc_write(&code, 3, 0x8e);
+    standard_sync(&code);
     const uint8_t mode[] = {0xed, 0x56}; /* IM 1 */
     append(&code, mode, sizeof(mode));
     out_byte(&code, 0x7f, 0x92); /* Clear the divider and pending IRQ. */
@@ -1666,6 +1670,7 @@ static fixture make_rom_select_cartridge(void)
     static const uint8_t halt = 0x76, di = 0xf3;
     fixture code = {0};
     append(&code, &di, 1);
+    standard_sync(&code);
     for (unsigned i = 0; i <= ROM_SELECT_COUNT; ++i)
         store_byte(&code, (uint16_t)(ROM_SELECT_LOG + i), ROM_SELECT_CLEAR);
     copy_byte(&code, 0xc000, ROM_SELECT_LOG);
