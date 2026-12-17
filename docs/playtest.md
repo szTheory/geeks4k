@@ -12,7 +12,7 @@ not been tried with them.
 1. In Desktop Mode, download the Linux x86_64 playtest archive and its
    `.sha256` file into the same folder. In a terminal in that folder, run
    `sha256sum -c geeks4k-playtest-*.tar.sha256` before extracting the archive.
-2. Extract the archive into its own folder. To check the core and all eight
+2. Extract the archive into its own folder. To check the core and all nine
    cartridges, run `sha256sum -c SHA256SUMS` from the extracted folder.
 3. Open RetroArch and find its cores folder in **Settings → Directory →
    Cores**. Copy `geeks4k_libretro.so` into that writable folder. Restart
@@ -39,6 +39,7 @@ and the cartridges.
 | `libretro-dma.cpr` | Authored cartridge, described below. |
 | `libretro-dma-list.cpr` | Authored cartridge, described below. |
 | `libretro-dma-channels.cpr` | Authored cartridge, described below. |
+| `libretro-dma-irq.cpr` | Authored cartridge, described below. |
 | `libretro-scroll.cpr` | Authored cartridge, described below. |
 | `libretro-split.cpr` | Authored cartridge, described below. |
 | `BUILD.txt` | Source commit, target, build tool versions and the geeks4k version. |
@@ -80,6 +81,10 @@ and the cartridges.
   the others play and restarts it. After the last list stops the output stays
   at a constant level. It is for checking independent control of three
   channels in the headless test.
+- `libretro-dma-irq.cpr` is silent. It takes sound list interrupts on all
+  three channels and draws 23 rows of small red dot patterns in two narrow
+  columns at the upper left, running down most of the screen. Each row records
+  which handler ran and what the control register read.
 - `libretro-scroll.cpr` is silent. In about a second it steps the soft scroll
   register through horizontal, vertical and border settings, two screen splits
   and a briefly narrower screen with taller characters, with red dots jumping

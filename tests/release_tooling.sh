@@ -108,8 +108,8 @@ expect_reject 'guide table NOTICE row removed' 'guide file table differs from th
 expect_reject 'list loses its last name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/ libretro-split\.cpr\"/\"/"'
 expect_reject 'list emptied' 'tools/cartridges.list names no cartridges' 'edit tools/cartridges.list "s/^cartridges=\".*\"\$/cartridges=\"\"/"'
 expect_reject 'list gains a name' 'guide bullets differ from the list' 'edit tools/cartridges.list "s/^\(cartridges=\".*\)\"\$/\1 libretro-extra.cpr\"/"'
-expect_reject 'guide count word stale' 'guide does not say: all eight cartridges' 'edit docs/playtest.md "s/all eight/all five/"'
-expect_reject 'README count word stale' 'README.md does not say: eight authored cartridges' 'edit README.md "s/eight authored cartridges/five authored cartridges/"'
+expect_reject 'guide count word stale' 'guide does not say: all nine cartridges' 'edit docs/playtest.md "s/all nine/all five/"'
+expect_reject 'README count word stale' 'README.md does not say: nine authored cartridges' 'edit README.md "s/nine authored cartridges/five authored cartridges/"'
 expect_reject 'stage hard-codes a cartridge path' 'tools/stage-libretro.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/stage-libretro.sh'
 expect_reject 'package hard-codes a cartridge path' 'tools/package-playtest.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/package-playtest.sh'
 expect_reject 'package stops naming a fixed member' 'does not name the archive member THIRD-PARTY-NOTICES.txt' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/THIRD-PARTY-NOTICES\.txt/THIRD-PARTY-NOTICES.TXT/g"'
@@ -216,7 +216,7 @@ fixture_dir() {
 # (a) the runner on the real build directory.
 if out=$("$source_root/tools/run-libretro-checks.sh" "$build_dir/libretro_diagnostic" \
         "$build_dir/$core_name" "$build_dir" 2>&1 >/dev/null) &&
-   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 8 cartridges$'; then
+   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 9 cartridges$'; then
     :
 else
     fail 'runner did not pass on the real build directory'
@@ -242,7 +242,7 @@ mkdir "$extra_tree"
 cp -R "$source_root/tools" "$extra_tree/tools"
 edit "$extra_tree/tools/cartridges.list" 's/^\(cartridges=".*\)"$/\1 libretro-extra.cpr"/'
 extra_names=$(. "$extra_tree/tools/cartridges.list"; set -- $cartridges; printf '%s last=%s' "$#" "$(eval "printf '%s' \"\${$#}\"")")
-[ "$extra_names" = '9 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
+[ "$extra_names" = '10 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
 fixture_dir "$work/runner-extra"
 printf 'dummy\n' >"$work/runner-extra/libretro-extra.cpr"
 status=0

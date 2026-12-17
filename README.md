@@ -24,7 +24,9 @@ three channels together and covers start, stop, restart, status and the slot
 order, and a direct device test covers their per-channel state and boundary
 cases. A fourth authored cartridge selects upper ROM values through port DFxx
 and pins the page that the C000h window reads. The second and third
-cartridges ship in the playtest bundle. The fourth stays in the source tree. The AY and all three sound DMA
+cartridges ship in the playtest bundle. The fourth stays in the source tree. An authored
+cartridge and device tests cover sound list interrupts, and that cartridge
+ships in the playtest bundle. The AY and all three sound DMA
 cartridges compare native PCM with both libretro stereo callback paths. The
 tests compare equivalent amounts of guest work across different call
 boundaries and check that rejected CPR loads preserve the running machine. The
@@ -109,7 +111,7 @@ tools/package-playtest.sh build-playtest "$revision"
 The release builder compiles a fresh snapshot of the commit and records the
 source and checksums of the core, diagnostic, and bundled cartridges. The
 packager checks that record before staging and writes the verified source
-commit to `BUILD.txt`. The Linux bundle includes eight authored cartridges,
+commit to `BUILD.txt`. The Linux bundle includes nine authored cartridges,
 the core, checksums, and the [playtest guide](docs/playtest.md). Ordinary
 CMake builds work with local edits. Use the release builder for packaging.
 The local record assumes a trusted builder and is unsigned. Published builds are
