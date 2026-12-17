@@ -338,7 +338,8 @@ static uint16_t screen_address(unsigned ma, unsigned raster)
  * 2. Vertical carry: with R9 = 7, a sum past raster 7 reads the next character
  *    row. CPCEC, MAME, Caprice32 and Arnold agree. With R9 other than 7 they
  *    differ, and carrying above R9 while keeping the low three raster bits is
- *    an inference.
+ *    an inference. At most one row is carried, even where the sum spans two
+ *    or more short characters.
  * 3. Left edge with bit 7 clear: border ink is an inference. The specification
  *    says the shifted-in data is random; CPCEC and MAME draw border ink and
  *    Caprice32 differs.
