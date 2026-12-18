@@ -33,6 +33,10 @@ enum {
     DMA_CHANNELS_CAPTURE_TICKS = 4 * PAL_FRAME_TICKS
 };
 
+/* Defined with the three-channel test below; the single-channel and list
+ * models map their DMA volume register values through the same table. */
+static int dma_channels_level(unsigned volume);
+
 static fixture make_dma_cartridge(void)
 {
     fixture code = {0};
@@ -301,6 +305,38 @@ static uint64_t dma_first_slot(const gx4000 *machine, uint64_t marker_tick)
     return edge + 8;
 }
 
+/* The channel A tone of the DMA cartridges: period 125 after the guest's
+ * period write, and a zero period toggling on every PSG event before it. The
+ * phase uses the test's own event arithmetic, never the core's tone state. */
+static bool dma_tone_high(uint64_t tick, uint64_t period_tick)
+{
+    const uint64_t events = tick / 32;
+    if (tick < period_tick)
+        return (events & 1) != 0;
+    const uint64_t before = (period_tick - 1) / 32;
+    return ((before + (events - before) / 125) & 1) != 0;
+}
+
+typedef struct {
+    uint64_t period_tick;
+    uint64_t loud;
+    uint64_t quiet;
+    uint64_t mute;
+} dma_single_model;
+
+/* Single channel: silence outside the DMA volume timeline, then the sign of
+ * the 500 Hz tone at the level the DMA volume register sets. */
+static int32_t dma_single_at(const void *context, uint64_t tick)
+{
+    const dma_single_model *model = context;
+    const unsigned volume = tick < model->loud || tick >= model->mute ? 0
+                          : tick < model->quiet ? 15 : 9;
+    const int level = dma_channels_level(volume);
+    if (level == 0)
+        return 0;
+    return dma_tone_high(tick, model->period_tick) ? level : -level;
+}
+
 static void dma_native_test(const char *path)
 {
     enum { PCM_CAPACITY = DMA_CAPTURE_TICKS * 48 / 4000 };
@@ -312,6 +348,7 @@ static void dma_native_test(const char *path)
     size_t count = 0;
     unsigned marker = 0;
     uint64_t loud = 0, quiet = 0, mute = 0;
+    uint64_t period_tick = 0;
     unsigned commands_before_stop = 0;
 
     for (uint64_t tick = 1; tick <= DMA_CAPTURE_TICKS; ++tick) {
@@ -344,8 +381,11 @@ static void dma_native_test(const char *path)
                     (unsigned long long)tick, (unsigned)actual, (unsigned)expected);
             exit(EXIT_FAILURE);
         }
+        if (period_tick == 0 && gx4000_diagnostic_ay_register(machine, 0) == 125)
+            period_tick = tick;
     }
     CHECK(marker == 3 && mute < DMA_CAPTURE_TICKS);
+    CHECK(period_tick != 0);
     CHECK(gx4000_diagnostic_ram(machine, DMA_ACTIVE) == 1);
     CHECK(gx4000_diagnostic_ram(machine, DMA_INACTIVE) == 0);
     CHECK(gx4000_diagnostic_ram(machine, DMA_RESUMED) == 1);
@@ -353,15 +393,19 @@ static void dma_native_test(const char *path)
     CHECK(gx4000_diagnostic_ram(machine, DMA_SELECTED_AY) == 125);
     CHECK(count == PCM_CAPACITY);
 
+    const dma_single_model model = {period_tick, loud, quiet, mute};
     bool positive = false, negative = false;
+    unsigned changes = 0;
     for (size_t i = 0; i < count; ++i) {
-        const uint64_t tick = ay_sample_tick(i);
-        const int expected = tick < loud || tick >= mute ? 0 : tick < quiet ? 4930 : 510;
-        CHECK(abs(pcm[i]) == expected);
+        CHECK(pcm[i] == ay_oracle_sample(dma_single_at, &model, i));
+        if (dma_single_at(&model, ay_interval_first_tick(i)) !=
+            dma_single_at(&model, ay_interval_first_tick(i + 1) - 1))
+            ++changes;
         positive |= pcm[i] == 510;
         negative |= pcm[i] == -510;
     }
     CHECK(positive && negative);
+    CHECK(changes >= 1);
 
     /* Reset while channel 0 is enabled after a discarded-audio advance. */
     CHECK(gx4000_reset(machine));
@@ -418,6 +462,22 @@ static unsigned dma_list_volume(const uint64_t anchor[DMA_LIST_SEGMENTS], uint64
     return volume;
 }
 
+typedef struct {
+    const uint64_t *anchor;
+    uint64_t period_tick;
+} dma_list_model;
+
+/* List test: the DMA list's tick-resolved volume timeline, signed by the same
+ * 500 Hz tone. */
+static int32_t dma_list_at(const void *context, uint64_t tick)
+{
+    const dma_list_model *model = context;
+    const int level = dma_channels_level(dma_list_volume(model->anchor, tick));
+    if (level == 0)
+        return 0;
+    return dma_tone_high(tick, model->period_tick) ? level : -level;
+}
+
 static void dma_list_replay(gx4000 *machine, uint32_t split, const int16_t *pcm, size_t count)
 {
     enum { PCM_CAPACITY = DMA_LIST_CAPTURE_TICKS * 48 / 4000 };
@@ -443,6 +503,7 @@ static void dma_list_native_test(const char *path)
     unsigned marker = 0;
     uint64_t anchor[DMA_LIST_SEGMENTS] = {0};
     uint64_t long_pause_seen = 0, second_marker = 0, third_marker = 0;
+    uint64_t period_tick = 0;
 
     for (uint64_t tick = 1; tick <= DMA_LIST_CAPTURE_TICKS; ++tick) {
         size_t n;
@@ -472,8 +533,11 @@ static void dma_list_native_test(const char *path)
                     actual, expected);
             exit(EXIT_FAILURE);
         }
+        if (period_tick == 0 && gx4000_diagnostic_ay_register(machine, 0) == 125)
+            period_tick = tick;
     }
     CHECK(marker == DMA_LIST_SEGMENTS);
+    CHECK(period_tick != 0);
     CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS) == 1);
     CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 1) == 1);
     CHECK(gx4000_diagnostic_ram(machine, DMA_LIST_STATUS + 2) == 0);
@@ -489,15 +553,19 @@ static void dma_list_native_test(const char *path)
           third_marker < anchor[1] + 772 * DMA_LINE_TICKS);
     CHECK(count == PCM_CAPACITY);
 
+    const dma_list_model model = {anchor, period_tick};
     bool positive = false, negative = false;
+    unsigned changes = 0;
     for (size_t i = 0; i < count; ++i) {
-        const unsigned volume = dma_list_volume(anchor, ay_sample_tick(i));
-        const int expected = volume == 15 ? 4930 : volume == 12 ? 1587 : volume == 9 ? 510 : 0;
-        CHECK(abs(pcm[i]) == expected);
+        CHECK(pcm[i] == ay_oracle_sample(dma_list_at, &model, i));
+        if (dma_list_at(&model, ay_interval_first_tick(i)) !=
+            dma_list_at(&model, ay_interval_first_tick(i + 1) - 1))
+            ++changes;
         positive |= pcm[i] > 0;
         negative |= pcm[i] < 0;
     }
     CHECK(positive && negative);
+    CHECK(changes >= 1);
 
     /* Reset inside the long pause, then replay whole and in two advances. */
     const uint32_t inside = (uint32_t)(anchor[0] + 1000 * DMA_LINE_TICKS);
@@ -580,6 +648,16 @@ static int dma_channels_level(unsigned volume)
     case 15: return 4930;
     default: CHECK(false); return 0;
     }
+}
+
+/* Three channels, every mixer input held high, so each tick's mix is the sum
+ * of the three current levels and has no sign. */
+static int32_t dma_channels_at(const void *context, uint64_t tick)
+{
+    (void)context;
+    return dma_channels_level(dma_channels_want[0][tick]) +
+           dma_channels_level(dma_channels_want[1][tick]) +
+           dma_channels_level(dma_channels_want[2][tick]);
 }
 
 /* Stage 4: the CPU stops channel 1 between lines l5 and l6 while the others
@@ -710,15 +788,16 @@ static void dma_channels_native_test(const char *path)
         CHECK(gx4000_diagnostic_ram(machine, (uint16_t)(DMA_CHANNELS_STATUS + i)) == status[i]);
 
     bool varied = false;
+    unsigned changes = 0;
     for (size_t i = 0; i < count; ++i) {
-        const uint64_t tick = ay_sample_tick(i);
-        const int expected = dma_channels_level(dma_channels_want[0][tick]) +
-                             dma_channels_level(dma_channels_want[1][tick]) +
-                             dma_channels_level(dma_channels_want[2][tick]);
-        CHECK(pcm[i] == expected);
+        CHECK(pcm[i] == ay_oracle_sample(dma_channels_at, NULL, i));
+        if (dma_channels_at(NULL, ay_interval_first_tick(i)) !=
+            dma_channels_at(NULL, ay_interval_first_tick(i + 1) - 1))
+            ++changes;
         varied |= pcm[i] != pcm[0];
     }
     CHECK(varied);
+    CHECK(changes >= 1);
 
     /* Reset while channels 0 and 1 are both inside a pause. */
     const uint32_t inside = (uint32_t)(dma_channels_edge[1] + 4 * DMA_LINE_TICKS + 100);
