@@ -235,7 +235,7 @@ fi
 
 # --- Section: documents and unmeasured claims --------------------------------
 notes=docs/release-notes.md
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -280,8 +280,9 @@ section() {
         tr '\n' ' ' | tr -s ' '
 }
 
-# What this release adds. Replace these names when the next release is prepared.
-for name in 768x272 177:136; do
+# What this release adds: a name is added for each change of a release, and
+# older names stay while their statements stay true.
+for name in 768x272 177:136 'high tones are quieter'; do
     section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
         fail "$guide change list lacks: $name"
     section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||

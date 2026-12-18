@@ -19,6 +19,9 @@ cartridges only.
   R3 writes during a pulse, the pulse under way at reset lasts past register
   setup, and the raster interrupt counter resynchronises only as a pulse
   starts.
+- Each 48 kHz sound sample is now the average of the AY output over its
+  interval, so high tones are quieter and cleaner. Low tones and constant
+  levels keep their amplitude.
 
 ## The picture
 
@@ -44,6 +47,16 @@ monitor roll and sync loss, and half-character HSYNC shifts.
 
 VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
 hardware.
+
+## Sound
+
+Each 48 kHz sample is the average of the AY output over its interval, taken at
+the 4 MHz machine tick rate. High tones are quieter and cleaner, and low tones
+and constant levels keep their amplitude.
+
+The reference is an ideal box average, not a GX4000 recording. Audio has never
+been listened to, so how the quieter high tones sound is not known. The level
+table is unchanged.
 
 ## What the bundle contains
 

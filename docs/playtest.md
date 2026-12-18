@@ -234,6 +234,9 @@ exact build.
 - Native frames are now 768x272 with a stride of 2304.
 - A started VSYNC pulse is now counted to its width, so programs that read
   VSYNC or use the raster interrupt can behave differently.
+- Each 48 kHz sound sample is now the average of the AY output over its
+  interval, so high tones are quieter and cleaner. Low tones and constant
+  levels keep their amplitude.
 
 ## Limits
 
@@ -252,6 +255,10 @@ exact build.
 - After the first picture, a screen blanked with R1 or R6 zero shows border
   colour instead of holding the last picture.
 - A picture can take a few frames to settle after a sync change.
+- Sound: each 48 kHz sample is the average of the AY output over its interval,
+  taken at the 4 MHz machine tick rate. The reference is an ideal box average,
+  not a GX4000 recording. Audio has never been listened to, so how the quieter
+  high tones sound is not known. The level table is unchanged.
 
 Picture placement follows documents and emulator source, and placement was not
 measured on hardware. Not modelled: R8 display skew, blanking, interlace,

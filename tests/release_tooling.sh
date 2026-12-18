@@ -132,10 +132,11 @@ for f in docs/playtest.md docs/release-notes.md; do
         'unresolved between emulators' '768x272' '177:136' 'have not been run on a Steam Deck' \
         'placement was not measured on hardware' \
         'loaded and unloaded two of its authored cartridges' \
-        'DMA interrupt behaviour was measured'; do
+        'DMA interrupt behaviour was measured' \
+        'high tones are quieter' 'never been listened to' 'not a GX4000 recording'; do
         # Join wrapped lines first, so the phrase is removed wherever it breaks.
         case $phrase in
-            768x272|177:136) want="$f change list lacks: $phrase" ;;
+            768x272|177:136|'high tones are quieter') want="$f change list lacks: $phrase" ;;
             *) want="$f lacks the phrase: $phrase" ;;
         esac
         expect_reject "$f loses $phrase" "$want" \
@@ -146,11 +147,10 @@ for f in docs/playtest.md docs/release-notes.md; do
     # The VSYNC length sentence contains a slash, so these use a vertical bar
     # delimiter; the join above is repeated so the phrase is removed wherever
     # it wraps.
-    pulse='A started VSYNC pulse is now counted to its width'
     length='VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware'
     join="awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f "
-    expect_reject "$f loses the VSYNC pulse sentence" "$f lacks the phrase: $pulse" \
-        "${join}'s|$pulse|removed|'"
+    expect_reject "$f loses the VSYNC pulse sentence" "$f lacks the phrase: A started VSYNC pulse is now counted to its width" \
+        "${join}'s|A started VSYNC pulse is now counted to its width|removed|'"
     expect_reject "$f loses the VSYNC length sentence" "$f lacks the phrase: $length" \
         "${join}'s|$length|removed|'"
     expect_reject "$f affirms VSYNC measurement" "$f lacks the phrase: $length" \
