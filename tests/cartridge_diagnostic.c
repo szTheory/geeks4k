@@ -985,57 +985,156 @@ static uint64_t ay_write_tick(uint64_t marker_tick)
     return marker_tick - 64;
 }
 
-static void ay_check_noise(const int16_t *pcm, const uint64_t marker[AY_MARKER_COUNT])
-{
-    /* Represent the shift register as an output bit sequence. Taps 0 and 3
-     * produce the bit entering the tail of the 17-stage register. */
-    uint8_t bits[1024] = {1};
-    for (size_t i = 17; i < sizeof(bits); ++i)
-        bits[i] = bits[i - 17] ^ bits[i - 14];
+typedef struct {
+    uint64_t r8_full;      /* R8 = 15 */
+    uint64_t r7_noise;     /* R7 = 0x37 */
+    uint64_t r6_two;       /* R6 = 0xe2 */
+    uint64_t r6_zero;      /* R6 = 0xe0 */
+    uint64_t r0_125;       /* R0 = 125 */
+    uint64_t r7_mixed;     /* R7 = 0x36 */
+    uint64_t r8_env;       /* R8 = 16 */
+    uint64_t r13_decay0;   /* R13 = 0 at SLOW_DECAY */
+    uint64_t r12_zero;     /* R12 = 0 at ZERO_DIVIDER */
+    uint64_t r13_saw;      /* R13 = 8 at ZERO_SAW */
+    uint64_t r11_50;       /* R11 = 50 */
+    uint64_t r13_attack;   /* R13 = 0x0d */
+    uint64_t r13_triangle; /* R13 = 0x0e */
+    uint64_t r13_saw2;     /* R13 = 8 at SAW */
+    uint64_t r13_retrig;   /* R13 = 8 at RETRIGGER */
+    uint64_t r13_decay;    /* R13 = 0 at DECAY */
+    uint64_t r9_5;         /* R9 = 5 */
+    uint64_t r7_b;         /* R7 = 0x3d */
+    uint64_t r2_125;       /* R2 = 125 */
+    const uint8_t *noise;  /* Output bit per LFSR shift. */
+    size_t noise_shifts;
+} ay_schedule;
 
-    const uint64_t before_period_two = (ay_write_tick(marker[AY_NOISE_TWO]) - 1) / 32;
-    const uint64_t before_zero = (ay_write_tick(marker[AY_NOISE_ZERO]) - 1) / 32;
-    const uint64_t before_tone_period = (ay_write_tick(marker[AY_MIXED]) - AY_WRITE_TICKS - 1) / 32;
-    const uint64_t tone_mixed_at = ay_write_tick(marker[AY_MIXED]);
-    for (size_t sample = ay_samples_before(marker[AY_NOISE_ONE]);
-         sample < ay_samples_before(marker[AY_SLOW_DIVIDER]); ++sample) {
-        const uint64_t tick = ay_sample_tick(sample);
-        const uint64_t events = tick / 32;
-        uint64_t divider_edges = events;
-        if (events > before_zero)
-            divider_edges -= (before_zero - before_period_two + 1) / 2;
-        else if (events > before_period_two)
-            divider_edges -= (events - before_period_two + 1) / 2;
-        const uint64_t shifts = divider_edges / 2;
-        CHECK(shifts < sizeof(bits));
-        const bool tone_passes = tick < tone_mixed_at ||
-            ((before_tone_period + (events - before_tone_period) / 125) & 1) != 0;
-        CHECK(pcm[sample] == (bits[shifts] && tone_passes ? 4930 : -4930));
-    }
+static uint64_t ay_events(uint64_t tick)
+{
+    return tick / 32;
 }
 
-static void ay_check_envelope(const int16_t *pcm, uint64_t start, uint64_t end,
-                              uint64_t divider_start, unsigned period, unsigned shape)
+static int16_t ay_level(unsigned index)
 {
     static const int16_t levels[] = {
         0, 24, 36, 53, 77, 112, 164, 240,
         350, 510, 745, 1088, 1587, 2316, 3379, 4930
     };
-    const uint64_t origin = (ay_write_tick(divider_start) - 1) / 32;
-    const uint64_t divider = period != 0 ? 2 * period : 1;
-    const uint64_t steps_before = ((ay_write_tick(start) - 1) / 32 - origin) / divider;
-    const size_t first = ay_samples_before(start);
-    const size_t after = ay_samples_before(ay_write_tick(end));
-    CHECK(after > first);
-    for (size_t sample = first; sample < after; ++sample) {
-        const uint64_t steps = (ay_sample_tick(sample) / 32 - origin) / divider;
-        const unsigned value = ay_envelope_level(shape, (unsigned)(steps - steps_before));
-        if (pcm[sample] != levels[value]) {
-            fprintf(stderr, "AY envelope %u at tick %llu: got %d, expected %d\n",
-                    shape, (unsigned long long)ay_sample_tick(sample), pcm[sample], levels[value]);
-            exit(EXIT_FAILURE);
-        }
+    return levels[index];
+}
+
+/* Tone state for a channel whose period becomes `period` at period_tick;
+ * before that write the zero period toggles once per PSG event. */
+static bool ay_tone_high(uint64_t tick, uint64_t period_tick, unsigned period)
+{
+    const uint64_t events = ay_events(tick);
+    const uint64_t before = (period_tick - 1) / 32;
+    if (tick < period_tick)
+        return (events & 1) != 0;
+    return ((before + (events - before) / period) & 1) != 0;
+}
+
+/* Output bit of the 17-stage noise register after the shifts so far. */
+static bool ay_noise_bit(const ay_schedule *schedule, uint64_t tick)
+{
+    const uint64_t before_two = (schedule->r6_two - 1) / 32;
+    const uint64_t before_zero = (schedule->r6_zero - 1) / 32;
+    const uint64_t events = ay_events(tick);
+    uint64_t divider_edges = events;
+    if (events > before_zero)
+        divider_edges -= (before_zero - before_two + 1) / 2;
+    else if (events > before_two)
+        divider_edges -= (events - before_two + 1) / 2;
+    const uint64_t shifts = divider_edges / 2;
+    CHECK(shifts < schedule->noise_shifts);
+    return schedule->noise[shifts] != 0;
+}
+
+/* Per-tick model of the authored AY program, selected by the effective tick
+ * of each guest write (ay_write_tick, less AY_WRITE_TICKS per earlier write of
+ * the same group). Each stretch is named with the register values in effect
+ * there. No core code is called and no core state is read. */
+static int32_t ay_cartridge_at(const void *context, uint64_t tick)
+{
+    const ay_schedule *s = context;
+    if (tick < s->r8_full)
+        return 0; /* Every channel has a zero volume. */
+    if (tick < s->r7_noise)
+        return 4930; /* R7 = 0x3f disables every input; A fixed at 15. */
+    if (tick < s->r7_mixed)
+        return ay_noise_bit(s, tick) ? 4930 : -4930; /* Noise A only. */
+    if (tick < s->r8_env) { /* Tone A AND noise A. */
+        const bool tone = ay_tone_high(tick, s->r0_125, 125);
+        return tone && ay_noise_bit(s, tick) ? 4930 : -4930;
     }
+    if (tick < s->r13_decay0)
+        return 0; /* Envelope volume on A, still held at level 0. */
+    if (tick < s->r12_zero) { /* Shape 0 descending, period 256. */
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - (s->r13_decay0 - 1) / 32) / 512);
+        return ay_level(ay_envelope_level(0, steps));
+    }
+    if (tick < s->r13_saw) {
+        /* Period 0 from the R12 = 0 write: one step per PSG event, from the
+         * level reached under period 256. */
+        const uint64_t origin = (s->r12_zero - 1) / 32;
+        const uint32_t base = (uint32_t)
+            ((origin - (s->r13_decay0 - 1) / 32) / 512);
+        const uint32_t steps = (uint32_t)(base + (ay_events(tick) - origin));
+        return ay_level(ay_envelope_level(0, steps));
+    }
+    if (tick < s->r11_50) { /* Shape 8 saw, period 0. */
+        const uint32_t steps = (uint32_t)
+            (ay_events(tick) - (s->r13_saw - 1) / 32);
+        return ay_level(ay_envelope_level(8, steps));
+    }
+    if (tick < s->r13_attack) {
+        /* Period 50; no step completes before the R13 write, so the saw level
+         * is frozen at the value it held at the R11 write. */
+        const uint32_t frozen = (uint32_t)
+            ((s->r11_50 - 1) / 32 - (s->r13_saw - 1) / 32);
+        return ay_level(ay_envelope_level(8, frozen));
+    }
+    if (tick < s->r13_triangle) { /* Shape 13 attack, period 50. */
+        const uint64_t origin = (s->r11_50 - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_attack - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(13, steps));
+    }
+    if (tick < s->r13_saw2) { /* Shape 14 triangle, period 50. */
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - (s->r13_triangle - 1) / 32) / 100);
+        return ay_level(ay_envelope_level(14, steps));
+    }
+    if (tick < s->r13_retrig) { /* Shape 8 saw, period 50. */
+        const uint64_t origin = (s->r13_triangle - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_saw2 - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(8, steps));
+    }
+    if (tick < s->r13_decay) { /* Shape 8 retriggered, period 50. */
+        const uint64_t origin = (s->r13_triangle - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_retrig - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(8, steps));
+    }
+    if (tick < s->r9_5) { /* Shape 0 descending to hold, period 50. */
+        const uint64_t origin = (s->r13_triangle - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_decay - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(0, steps));
+    }
+    if (tick < s->r7_b)
+        return 112; /* B fixed at 5 with its tone disabled. */
+    return ay_tone_high(tick, s->r2_125, 125) ? 112 : -112;
 }
 
 static void ay_marker_ticks(const fixture *image, uint64_t ticks[AY_MARKER_COUNT])
@@ -1093,27 +1192,96 @@ static void ay_native_test(const char *path)
 
     uint64_t marker[AY_MARKER_COUNT] = {0};
     ay_marker_ticks(&image, marker);
+    const size_t compared = ay_samples_before(marker[AY_END]);
+
+    /* Effective tick of each write: ay_write_tick for the last write before a
+     * marker, less AY_WRITE_TICKS for each earlier write of the same group. */
+    ay_schedule schedule = {
+        .r8_full = ay_write_tick(marker[AY_NOISE_ONE]) - AY_WRITE_TICKS,
+        .r7_noise = ay_write_tick(marker[AY_NOISE_ONE]),
+        .r6_two = ay_write_tick(marker[AY_NOISE_TWO]),
+        .r6_zero = ay_write_tick(marker[AY_NOISE_ZERO]),
+        .r0_125 = ay_write_tick(marker[AY_MIXED]) - AY_WRITE_TICKS,
+        .r7_mixed = ay_write_tick(marker[AY_MIXED]),
+        .r8_env = ay_write_tick(marker[AY_SLOW_DECAY]) - 2 * AY_WRITE_TICKS,
+        .r13_decay0 = ay_write_tick(marker[AY_SLOW_DECAY]),
+        .r12_zero = ay_write_tick(marker[AY_ZERO_DIVIDER]),
+        .r13_saw = ay_write_tick(marker[AY_ZERO_SAW]),
+        .r11_50 = ay_write_tick(marker[AY_NORMAL_DIVIDER]),
+        .r13_attack = ay_write_tick(marker[AY_ATTACK_HOLD]),
+        .r13_triangle = ay_write_tick(marker[AY_TRIANGLE]),
+        .r13_saw2 = ay_write_tick(marker[AY_SAW]),
+        .r13_retrig = ay_write_tick(marker[AY_RETRIGGER]),
+        .r13_decay = ay_write_tick(marker[AY_DECAY]),
+        .r9_5 = ay_write_tick(marker[AY_FIXED_B]) - AY_WRITE_TICKS,
+        .r7_b = ay_write_tick(marker[AY_FIXED_B]),
+        .r2_125 = ay_write_tick(marker[AY_FIXED_B]) - 3 * AY_WRITE_TICKS,
+    };
+
+    /* The noise output bit per LFSR shift, from the 17-stage recurrence. */
+    static uint8_t noise[1 << 17];
+    noise[0] = 1;
+    {
+        const uint64_t before_two = (schedule.r6_two - 1) / 32;
+        const uint64_t before_zero = (schedule.r6_zero - 1) / 32;
+        const uint64_t events = ay_sample_tick(compared) / 32;
+        uint64_t edges = events;
+        if (events > before_zero)
+            edges -= (before_zero - before_two + 1) / 2;
+        else if (events > before_two)
+            edges -= (events - before_two + 1) / 2;
+        schedule.noise_shifts = (size_t)(edges / 2) + 1;
+    }
+    CHECK(schedule.noise_shifts < sizeof(noise));
+    schedule.noise = noise;
+    for (size_t i = 17; i < schedule.noise_shifts; ++i)
+        noise[i] = noise[i - 17] ^ noise[i - 14];
+
     for (size_t sample = 0; sample < ay_samples_before(marker[AY_SILENCE]); ++sample)
         CHECK(reference[sample] == 0);
-    ay_check_noise(reference, marker);
-    ay_check_envelope(reference, marker[AY_SLOW_DECAY], marker[AY_ZERO_DIVIDER], marker[AY_SLOW_DECAY], 256, 0);
-    ay_check_envelope(reference, marker[AY_ZERO_SAW], marker[AY_NORMAL_DIVIDER], marker[AY_ZERO_SAW], 0, 8);
-    ay_check_envelope(reference, marker[AY_ATTACK_HOLD], marker[AY_TRIANGLE], marker[AY_NORMAL_DIVIDER], 50, 13);
-    ay_check_envelope(reference, marker[AY_TRIANGLE], marker[AY_SAW], marker[AY_TRIANGLE], 50, 14);
-    ay_check_envelope(reference, marker[AY_SAW], marker[AY_RETRIGGER], marker[AY_TRIANGLE], 50, 8);
-    ay_check_envelope(reference, marker[AY_RETRIGGER], marker[AY_DECAY], marker[AY_TRIANGLE], 50, 8);
-    ay_check_envelope(reference, marker[AY_DECAY], marker[AY_FIXED_B] - 3 * AY_WRITE_TICKS, marker[AY_TRIANGLE], 50, 0);
 
-    const size_t fixed_first = ay_samples_before(marker[AY_FIXED_B]);
-    const size_t fixed_after = ay_samples_before(marker[AY_END]);
-    const uint64_t before_fixed_period = (ay_write_tick(marker[AY_FIXED_B]) - 3 * AY_WRITE_TICKS - 1) / 32;
-    for (size_t sample = fixed_first; sample < fixed_after; ++sample) {
-        const uint64_t events = ay_sample_tick(sample) / 32;
-        const bool tone_high = ((before_fixed_period + (events - before_fixed_period) / 125) & 1) != 0;
-        CHECK(reference[sample] == (tone_high ? 112 : -112));
+    /* Every sample, including each interval that holds a guest write, is the
+     * model averaged over its ticks. */
+    for (size_t sample = 0; sample <= compared; ++sample) {
+        const int16_t expected = ay_oracle_sample(ay_cartridge_at, &schedule, sample);
+        if (reference[sample] != expected) {
+            fprintf(stderr, "AY sample %zu at tick %llu: got %d, expected %d\n",
+                    sample, (unsigned long long)ay_sample_tick(sample),
+                    reference[sample], expected);
+            exit(EXIT_FAILURE);
+        }
+    }
+
+    /* Each named region needs a sample whose interval holds a model change. */
+    const struct {
+        const char *name;
+        uint64_t first, last;
+    } regions[] = {
+        {"noise", schedule.r7_noise, schedule.r7_mixed},
+        {"mixed", schedule.r7_mixed, schedule.r8_env},
+        {"shape 0 slow", schedule.r13_decay0, schedule.r12_zero},
+        {"shape 0 fast", schedule.r12_zero, schedule.r13_saw},
+        {"shape 8 saw", schedule.r13_saw, schedule.r11_50},
+        {"shape 13 attack", schedule.r11_50, schedule.r13_triangle},
+        {"shape 14 triangle", schedule.r13_triangle, schedule.r13_saw2},
+        {"shape 8 again", schedule.r13_saw2, schedule.r13_decay},
+        {"fixed B", schedule.r9_5, marker[AY_END]},
+    };
+    for (size_t r = 0; r < sizeof(regions) / sizeof(*regions); ++r) {
+        unsigned changes = 0;
+        for (size_t sample = ay_samples_before(regions[r].first);
+             sample < ay_samples_before(regions[r].last); ++sample) {
+            if (ay_cartridge_at(&schedule, ay_interval_first_tick(sample)) !=
+                ay_cartridge_at(&schedule, ay_sample_tick(sample)))
+                ++changes;
+        }
+        if (changes == 0) {
+            fprintf(stderr, "AY region %s has no averaged interval\n", regions[r].name);
+            exit(EXIT_FAILURE);
+        }
     }
     gx4000_destroy(machine);
-    puts("authored AY noise, envelope timing, restart, and deterministic PCM verified");
+    puts("authored averaged AY noise, envelope, mixer and fixed-B PCM verified");
 }
 
 typedef struct {
