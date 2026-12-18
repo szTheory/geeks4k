@@ -30,5 +30,7 @@ bool gx4000_diagnostic_asic_unlocked(const gx4000 *machine);
 uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine);
 /* A PSG register, or zero for an index of 16 and above. */
 uint8_t gx4000_diagnostic_ay_register(const gx4000 *machine, unsigned reg);
+/* The running sum and tick count of the PCM interval in progress. */
+void gx4000_diagnostic_interval(const gx4000 *machine, int32_t *sum, uint32_t *ticks);
 
 #endif

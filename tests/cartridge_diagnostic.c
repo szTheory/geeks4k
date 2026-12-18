@@ -872,6 +872,110 @@ static void ay_round_mean_test(void)
     }
 }
 
+static uint32_t av_completed_intervals(uint32_t ticks)
+{
+    return (uint32_t)(((uint64_t)ticks * GX4000_AUDIO_RATE) / GX4000_TICK_RATE);
+}
+
+static uint64_t av_interval_last_tick(uint32_t completed)
+{
+    return completed == 0 ? 0 : ay_sample_tick(completed - 1);
+}
+
+static int64_t av_interval_sum(const tone_model *model, uint32_t ticks)
+{
+    const uint64_t last = av_interval_last_tick(av_completed_intervals(ticks));
+    int64_t sum = 0;
+    for (uint64_t tick = last + 1; tick <= ticks; ++tick)
+        sum += tone_model_at(model, tick);
+    return sum;
+}
+
+/* A discarded-audio advance must integrate too: the accessor's tick count is
+ * the ticks since the last completed interval and its sum is the model over
+ * exactly those ticks. */
+static void av_check_interval(gx4000 *machine, const tone_model *model, uint32_t ticks)
+{
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, ticks));
+    int32_t sum = 0;
+    uint32_t count = 0;
+    gx4000_diagnostic_interval(machine, &sum, &count);
+    const uint64_t last = av_interval_last_tick(av_completed_intervals(ticks));
+    CHECK(count == (uint32_t)(ticks - last));
+    CHECK(sum == av_interval_sum(model, ticks));
+}
+
+/* A discarded prefix followed by audio must give exactly the tail of the
+ * unsplit run, offset by the samples the prefix completed. */
+static void av_check_split(gx4000 *machine, const tone_model *model, uint32_t split,
+                           const int16_t *first, size_t samples, uint32_t ticks)
+{
+    static int16_t tail[2400];
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, split));
+    size_t written = 0;
+    CHECK(gx4000_advance_audio(machine, ticks - split, tail, samples, &written));
+    const uint32_t completed = av_completed_intervals(split);
+    CHECK(written == samples - completed);
+    CHECK(memcmp(tail, first + completed, written * sizeof(*first)) == 0);
+}
+
+/* A reset zeroes the running sum and the tick count together, so the PCM after
+ * a mid-interval reset equals a fresh machine's. */
+static void av_check_reset(gx4000 *machine, const tone_model *model, uint32_t split,
+                           const int16_t *first, size_t samples, uint32_t ticks)
+{
+    static int16_t buffer[2400];
+    size_t written = 0;
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance_audio(machine, split, buffer, samples, &written));
+    int32_t sum = 0;
+    uint32_t count = 0;
+    gx4000_diagnostic_interval(machine, &sum, &count);
+    CHECK(sum != 0 && count != 0);
+    CHECK(gx4000_reset(machine));
+    gx4000_diagnostic_interval(machine, &sum, &count);
+    CHECK(sum == 0 && count == 0);
+    written = 0;
+    CHECK(gx4000_advance_audio(machine, ticks, buffer, samples, &written));
+    CHECK(written == samples && memcmp(buffer, first, samples * sizeof(*first)) == 0);
+}
+
+static void av_interval_test(const fixture *image, const tone_model *model,
+                             const int16_t *first, size_t samples, uint32_t ticks)
+{
+    const uint32_t fixed[] = {1, 83, 84, 85, 167, 168, 169};
+
+    /* Two settled-window intervals whose model changes inside. */
+    size_t change[2] = {0, 0};
+    unsigned found = 0;
+    for (size_t sample = 481; sample <= 1440 && found < 2; ++sample) {
+        if (tone_model_at(model, ay_interval_first_tick(sample)) !=
+            tone_model_at(model, ay_sample_tick(sample)))
+            change[found++] = sample;
+    }
+    CHECK(found == 2);
+    const uint64_t boundary = ay_sample_tick(change[0]);
+    const uint32_t audible[] = {
+        (uint32_t)(boundary - 1), (uint32_t)boundary, (uint32_t)(boundary + 1),
+        (uint32_t)(ay_interval_first_tick(change[0]) + 40),
+        (uint32_t)(ay_interval_first_tick(change[1]) + 40)
+    };
+    CHECK(boundary > 1 && boundary + 1 < ticks);
+
+    gx4000 *machine = boot(image);
+    gx4000_set_pad(machine, GX4000_PAD_LEFT);
+    for (size_t i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
+        av_check_interval(machine, model, fixed[i]);
+    for (size_t i = 0; i < sizeof(audible) / sizeof(*audible); ++i)
+        av_check_interval(machine, model, audible[i]);
+    for (size_t i = 0; i < sizeof(audible) / sizeof(*audible); ++i)
+        av_check_split(machine, model, audible[i], first, samples, ticks);
+    av_check_reset(machine, model, audible[3], first, samples, ticks);
+    gx4000_destroy(machine);
+}
+
 static void av_test(void)
 {
     enum { TICKS = 200000, SAMPLES = 2400 };
@@ -956,6 +1060,9 @@ static void av_test(void)
     CHECK(gx4000_advance(whole, 200));
     CHECK(gx4000_diagnostic_ram(whole, PAD_READBACK) == 0xff);
     printf("active-low pad and averaged 500 Hz tone verified; %zu partitioned samples agree\n", used);
+    av_interval_test(&image, &model, first, SAMPLES, TICKS);
+    printf("interval state verified at boundaries and 40 ticks inside two changing intervals; "
+           "discard, split and reset agree\n");
     gx4000_destroy(whole);
     gx4000_destroy(partitioned);
 }

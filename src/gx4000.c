@@ -853,3 +853,9 @@ uint8_t gx4000_diagnostic_ay_register(const gx4000 *machine, unsigned reg)
 {
     return reg < 16 ? machine->hw.psg.reg[reg] : 0;
 }
+
+void gx4000_diagnostic_interval(const gx4000 *machine, int32_t *sum, uint32_t *ticks)
+{
+    *sum = machine->hw.psg.mix_sum;
+    *ticks = machine->hw.psg.interval_ticks;
+}
