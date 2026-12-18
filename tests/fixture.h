@@ -49,6 +49,12 @@ size_t append_jump(fixture *code, uint8_t opcode);
 void patch_jump(fixture *code, size_t operand, size_t destination);
 gx4000 *boot(const fixture *image);
 uint64_t ay_sample_tick(size_t index);
+
+/* A test-owned per-tick model of the mixed PSG output, in PCM units. */
+typedef int32_t (*ay_model)(const void *context, uint64_t tick);
+uint64_t ay_interval_first_tick(size_t sample);
+int32_t ay_round_mean(int64_t sum, uint32_t count);
+int16_t ay_oracle_sample(ay_model model, const void *context, size_t sample);
 fixture read_fixture(const char *path);
 void expect_pixel(const gx4000_frame *frame, unsigned x, unsigned y,
                   uint8_t r, uint8_t g, uint8_t b);

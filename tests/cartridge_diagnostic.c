@@ -819,9 +819,63 @@ static void refusal_test(void)
     gx4000_destroy(machine);
 }
 
+typedef struct {
+    uint64_t period_tick; /* R0 first reads 125. */
+    uint64_t volume_tick; /* R8 first reads 15. */
+} tone_model;
+
+/* The 500 Hz tone of make_cartridge. Silent until the volume write, then a
+ * square wave whose period write leaves the earlier per-event toggle. */
+static int32_t tone_model_at(const void *context, uint64_t tick)
+{
+    const tone_model *model = context;
+    if (tick < model->volume_tick)
+        return 0;
+    const uint64_t events = tick / 32;
+    bool high;
+    if (tick >= model->period_tick) {
+        const uint64_t before = (model->period_tick - 1) / 32;
+        high = ((before + (events - before) / 125) & 1) != 0;
+    } else {
+        high = (events & 1) != 0;
+    }
+    return high ? 4930 : -4930;
+}
+
+static unsigned ay_full_level(int16_t value)
+{
+    return value == 4930 || value == -4930;
+}
+
+/* ay_round_mean against a brute-force search for the nearest integer. */
+static void ay_round_mean_test(void)
+{
+    const uint32_t counts[] = {83, 84};
+    for (size_t c = 0; c < sizeof(counts) / sizeof(*counts); ++c) {
+        const uint32_t count = counts[c];
+        for (int32_t sum = -(int32_t)(3 * count); sum <= (int32_t)(3 * count); ++sum) {
+            int32_t expected = 0;
+            int64_t best = -1;
+            for (int32_t candidate = -4; candidate <= 4; ++candidate) {
+                int64_t distance = (int64_t)sum - (int64_t)candidate * count;
+                if (distance < 0)
+                    distance = -distance;
+                if (best < 0 || distance < best ||
+                    (distance == best && abs(candidate) > abs(expected))) {
+                    best = distance;
+                    expected = candidate;
+                }
+            }
+            CHECK(ay_round_mean(sum, count) == expected);
+        }
+    }
+}
+
 static void av_test(void)
 {
     enum { TICKS = 200000, SAMPLES = 2400 };
+    ay_round_mean_test();
+
     const fixture image = make_cartridge(0xb5, 0x80);
     int16_t first[SAMPLES], second[SAMPLES];
     gx4000 *whole = boot(&image), *partitioned = boot(&image);
@@ -858,18 +912,49 @@ static void av_test(void)
     CHECK(left.number == right.number);
     CHECK(memcmp(left.rgb, right.rgb, left.stride * left.height) == 0);
 
-    /* A 20 ms settled window has 20 sign changes at 500 Hz. */
-    unsigned transitions = 0;
-    for (unsigned i = 481; i <= 1440; ++i) {
-        CHECK(first[i] == -4930 || first[i] == 4930);
-        if ((first[i] < 0) != (first[i - 1] < 0))
-            ++transitions;
+    /* Find when each guest write reaches the AY, as the cartridge test does. */
+    gx4000 *probe = boot(&image);
+    uint64_t period_tick = 0, volume_tick = 0;
+    while (period_tick == 0 || volume_tick == 0) {
+        CHECK(gx4000_advance(probe, 1));
+        CHECK(gx4000_diagnostic_ticks(probe) < TICKS);
+        if (period_tick == 0 && gx4000_diagnostic_ay_register(probe, 0) == 125)
+            period_tick = gx4000_diagnostic_ticks(probe);
+        if (volume_tick == 0 && gx4000_diagnostic_ay_register(probe, 8) == 15)
+            volume_tick = gx4000_diagnostic_ticks(probe);
     }
-    CHECK(transitions == 20);
+    gx4000_destroy(probe);
+
+    /* Every sample, including the interval holding the volume write, is the
+     * integrated model averaged over its ticks. */
+    const tone_model model = {period_tick, volume_tick};
+    for (size_t sample = 0; sample < SAMPLES; ++sample)
+        CHECK(first[sample] == ay_oracle_sample(tone_model_at, &model, sample));
+
+    /* A 20 ms settled window: recompute sign changes and full-level samples
+     * from the oracle and from the core, so averaging is exercised. */
+    unsigned core_changes = 0, oracle_changes = 0;
+    unsigned core_full = 0, oracle_full = 0, between = 0;
+    for (unsigned i = 481; i <= 1440; ++i) {
+        const int16_t expected = ay_oracle_sample(tone_model_at, &model, i);
+        const int16_t previous = ay_oracle_sample(tone_model_at, &model, i - 1);
+        if ((first[i] < 0) != (first[i - 1] < 0))
+            ++core_changes;
+        if ((expected < 0) != (previous < 0))
+            ++oracle_changes;
+        core_full += ay_full_level(first[i]);
+        oracle_full += ay_full_level(expected);
+        if (first[i] != 4930 && first[i] != -4930)
+            ++between;
+    }
+    CHECK(core_changes == oracle_changes);
+    CHECK(core_full == oracle_full);
+    CHECK(core_full >= 900);
+    CHECK(between >= 1);
     gx4000_set_pad(whole, 0);
     CHECK(gx4000_advance(whole, 200));
     CHECK(gx4000_diagnostic_ram(whole, PAD_READBACK) == 0xff);
-    printf("active-low pad and inferred 500 Hz tone verified; %zu partitioned samples agree\n", used);
+    printf("active-low pad and averaged 500 Hz tone verified; %zu partitioned samples agree\n", used);
     gx4000_destroy(whole);
     gx4000_destroy(partitioned);
 }

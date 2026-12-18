@@ -180,6 +180,39 @@ uint64_t ay_sample_tick(size_t index)
            GX4000_AUDIO_RATE;
 }
 
+uint64_t ay_interval_first_tick(size_t sample)
+{
+    return sample == 0 ? 1 : ay_sample_tick(sample - 1) + 1;
+}
+
+/* Nearest integer to sum / count, ties to the larger magnitude, from an
+ * unsigned quotient and remainder (deliberately not the core's formula). */
+int32_t ay_round_mean(int64_t sum, uint32_t count)
+{
+    const uint64_t magnitude = sum < 0 ? (uint64_t)(-sum) : (uint64_t)sum;
+    uint32_t mean = (uint32_t)(magnitude / count);
+    const uint32_t remainder = (uint32_t)(magnitude % count);
+    if (2u * remainder >= count)
+        ++mean;
+    return sum < 0 ? -(int32_t)mean : (int32_t)mean;
+}
+
+/* Interval rule: sample k covers the ticks after the previous sample's last
+ * tick up to and including its own last tick, the first sample starting at
+ * tick 1; tick t counts the mix as it stands once tick t's CPU, CRTC, DMA and
+ * PSG clocks have run, which is the state the point-sampled output read at the
+ * end of tick t; a change that takes effect in the first tick of the next
+ * interval therefore lands in the next interval. */
+int16_t ay_oracle_sample(ay_model model, const void *context, size_t sample)
+{
+    const uint64_t first = ay_interval_first_tick(sample);
+    const uint64_t last = ay_sample_tick(sample);
+    int64_t sum = 0;
+    for (uint64_t tick = first; tick <= last; ++tick)
+        sum += model(context, tick);
+    return (int16_t)ay_round_mean(sum, (uint32_t)(last - first + 1));
+}
+
 fixture read_fixture(const char *path)
 {
     fixture image = {0};

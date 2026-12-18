@@ -93,6 +93,14 @@ typedef struct {
     uint8_t envelope_attack;
     bool envelope_holding;
     uint32_t sample_phase;
+    /* Box average of the mix over the current PCM interval. The worst case sum
+     * is 84 x 14790 = 1,242,360, far inside 32 bits. No save state exists
+     * (retro_serialize_size is 0), so these fields need no save code; a future
+     * save state must carry them. */
+    int32_t mix_sum;         /* Running sum of the mix over the interval. */
+    uint32_t interval_ticks; /* Ticks accumulated so far in the interval. */
+    int16_t mix;             /* Cached mixed output for the current tick. */
+    bool mix_stale;          /* The cached mix must be recomputed. */
 } gx4000_psg;
 
 typedef struct {
@@ -150,6 +158,9 @@ bool gx4000_reset(gx4000 *machine)
     if (machine->cart == NULL)
         return false;
     gx4000_hardware *hw = &machine->hw;
+    /* The memset zeroes mix_sum, interval_ticks, mix and mix_stale with the
+     * rest. Zero mix is the correct cached value for all-zero registers
+     * because level[0] is 0. */
     memset(hw, 0, sizeof(*hw));
     hw->lower_rom = true;
     hw->upper_rom = true;
@@ -227,6 +238,8 @@ static void psg_write(gx4000_psg *psg, unsigned reg, uint8_t value)
         psg->envelope_attack = (value & 4) != 0 ? 15 : 0;
         psg->envelope_holding = false;
     }
+    /* Both guest port writes and DMA list writes arrive here. */
+    psg->mix_stale = true;
 }
 
 static void ppi_drive_psg(gx4000_hardware *hw)
@@ -679,6 +692,7 @@ static void clock_psg(gx4000_psg *psg)
         }
     }
     clock_psg_envelope(psg);
+    psg->mix_stale = true;
 }
 
 static int16_t psg_sample(const gx4000_psg *psg)
@@ -701,6 +715,16 @@ static int16_t psg_sample(const gx4000_psg *psg)
     return (int16_t)mix;
 }
 
+/* Round half away from zero. The divisor is the actual tick count of the
+ * interval and is never a constant; ties go away from zero. The unsigned
+ * magnitude keeps the most negative sum from overflowing on negation. */
+static int16_t psg_average(int32_t sum, uint32_t ticks)
+{
+    const uint32_t magnitude = (uint32_t)(sum < 0 ? -(int64_t)sum : sum);
+    const int32_t mean = (int32_t)((2u * magnitude + ticks) / (2u * ticks));
+    return (int16_t)(sum < 0 ? -mean : mean);
+}
+
 static void advance(gx4000 *machine, uint32_t ticks, int16_t *pcm)
 {
     gx4000_hardware *hw = &machine->hw;
@@ -712,11 +736,28 @@ static void advance(gx4000 *machine, uint32_t ticks, int16_t *pcm)
         /* Check the 1 MHz PSG dividers every eight input clocks. */
         if ((hw->ticks & 31) == 0)
             clock_psg(&hw->psg);
+        /* Interval rule: sample k covers the ticks after the previous sample's
+         * last tick up to and including its own last tick, the first sample
+         * starting at tick 1; tick t counts the mix as it stands once tick t's
+         * CPU, CRTC, DMA and PSG clocks have run, which is the state the
+         * point-sampled output read at the end of tick t; a change that takes
+         * effect in the first tick of the next interval therefore lands in the
+         * next interval. */
+        if (hw->psg.mix_stale) {
+            hw->psg.mix = psg_sample(&hw->psg);
+            hw->psg.mix_stale = false;
+        }
+        hw->psg.mix_sum += hw->psg.mix;
+        ++hw->psg.interval_ticks;
         hw->psg.sample_phase += GX4000_AUDIO_RATE;
         if (hw->psg.sample_phase >= GX4000_TICK_RATE) {
+            const int16_t sample =
+                psg_average(hw->psg.mix_sum, hw->psg.interval_ticks);
             hw->psg.sample_phase -= GX4000_TICK_RATE;
+            hw->psg.mix_sum = 0;
+            hw->psg.interval_ticks = 0;
             if (pcm != NULL)
-                *pcm++ = psg_sample(&hw->psg);
+                *pcm++ = sample;
         }
     }
 }
