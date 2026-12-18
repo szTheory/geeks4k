@@ -2,6 +2,7 @@
 #include "diagnostic.h"
 #include "fixture.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1284,6 +1285,257 @@ static void ay_native_test(const char *path)
     puts("authored averaged AY noise, envelope, mixer and fixed-B PCM verified");
 }
 
+/* Spectrum evidence for AVG-01. A test-generated tone cartridge (no bundled
+ * entry) is sampled through the core and through a point reading of the same
+ * per-tick model; a plain C DFT then measures the share of power above 12 kHz
+ * and the RMS of each. Thresholds were measured in C first and are pinned
+ * below with the measured figures. */
+enum { SPECTRUM_WINDOW = 2400, SPECTRUM_FRAMES = 5 };
+#define SPECTRUM_TICKS (SPECTRUM_FRAMES * PAL_FRAME_TICKS)
+#define SPECTRUM_SAMPLES \
+    ((size_t)((uint64_t)SPECTRUM_TICKS * GX4000_AUDIO_RATE / GX4000_TICK_RATE))
+#define SPECTRUM_PI 3.14159265358979323846
+
+static fixture make_spectrum_cartridge(uint8_t period, uint8_t volume)
+{
+    fixture code = {0};
+    const uint8_t disable_interrupts = 0xf3, halt = 0x76;
+    append(&code, &disable_interrupts, 1);
+    standard_sync(&code);
+    out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output. */
+    ay_write(&code, 7, 0x3e);    /* Tone A only, noise inputs held high. */
+    ay_write(&code, 8, volume);
+    ay_write(&code, 0, period);
+    ay_marker(&code, 1);
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static uint64_t spectrum_marker_tick(const fixture *image)
+{
+    gx4000 *machine = boot(image);
+    while (gx4000_diagnostic_ram(machine, AY_MARKER) != 1) {
+        CHECK(gx4000_diagnostic_ticks(machine) < PAL_FRAME_TICKS);
+        CHECK(gx4000_advance(machine, 1));
+    }
+    const uint64_t tick = gx4000_diagnostic_ticks(machine);
+    gx4000_destroy(machine);
+    return tick;
+}
+
+typedef struct {
+    uint64_t volume_tick; /* The R8 write is in effect from this tick. */
+    uint64_t period_tick; /* The R0 write is in effect from this tick. */
+    uint8_t volume;
+    unsigned period;
+} spectrum_model;
+
+/* The test's own per-tick model: silent before the volume write, then the
+ * square wave at the volume register's level. The phase arithmetic is the
+ * test's, not the core's tone state. */
+static int32_t spectrum_at(const void *context, uint64_t tick)
+{
+    const spectrum_model *model = context;
+    if (tick < model->volume_tick)
+        return 0;
+    const int level = ay_level(model->volume);
+    const uint64_t events = tick / 32;
+    bool high;
+    if (tick < model->period_tick) {
+        high = (events & 1) != 0; /* A zero period toggles on every event. */
+    } else {
+        const uint64_t before = (model->period_tick - 1) / 32;
+        high = ((before + (events - before) / model->period) & 1) != 0;
+    }
+    return high ? level : -level;
+}
+
+/* The final write before the marker is the period write, and the volume write
+ * is one AY write earlier (36 ticks each), as make_ay_cartridge has it. */
+static spectrum_model spectrum_model_for(const fixture *image, uint8_t volume,
+                                         unsigned period, uint64_t *marker_tick)
+{
+    *marker_tick = spectrum_marker_tick(image);
+    const uint64_t period_tick = ay_write_tick(*marker_tick);
+    return (spectrum_model){period_tick - AY_WRITE_TICKS, period_tick, volume, period};
+}
+
+static void spectrum_capture(const fixture *image, int16_t *pcm, size_t *count)
+{
+    gx4000 *machine = boot(image);
+    CHECK(gx4000_advance_audio(machine, SPECTRUM_TICKS, pcm, SPECTRUM_SAMPLES, count));
+    gx4000_destroy(machine);
+}
+
+/* Hann window of 2400 samples, bin spacing 20 Hz, power summed over bins 0 to
+ * 1200 and the power above 12 kHz taken from bins 601 to 1200. The powers are
+ * absolute; the caller normalises both signals to the point reference's total
+ * unit-amplitude power, which is the research table's normalisation. */
+static void spectrum_power(const int16_t *signal, double *high, double *total, double *rms)
+{
+    static double windowed[SPECTRUM_WINDOW];
+    for (size_t j = 0; j < SPECTRUM_WINDOW; ++j) {
+        const double window = 0.5 - 0.5 * cos(2.0 * SPECTRUM_PI * (double)j /
+                                              (double)(SPECTRUM_WINDOW - 1));
+        windowed[j] = (double)signal[j] * window;
+    }
+    *total = 0.0;
+    *high = 0.0;
+    for (unsigned bin = 0; bin <= SPECTRUM_WINDOW / 2; ++bin) {
+        double real = 0.0, imaginary = 0.0;
+        for (size_t j = 0; j < SPECTRUM_WINDOW; ++j) {
+            const double angle = 2.0 * SPECTRUM_PI * (double)bin * (double)j /
+                                 (double)SPECTRUM_WINDOW;
+            real += windowed[j] * cos(angle);
+            imaginary -= windowed[j] * sin(angle);
+        }
+        const double power = real * real + imaginary * imaginary;
+        *total += power;
+        if (bin * 20 > 12000)
+            *high += power;
+    }
+    double sum = 0.0;
+    for (size_t j = 0; j < SPECTRUM_WINDOW; ++j)
+        sum += (double)signal[j] * (double)signal[j];
+    *rms = sqrt(sum / (double)SPECTRUM_WINDOW);
+}
+
+static int64_t spectrum_interval_sum(const spectrum_model *model, size_t sample)
+{
+    const uint64_t first = ay_interval_first_tick(sample);
+    const uint64_t last = ay_sample_tick(sample);
+    int64_t sum = 0;
+    for (uint64_t tick = first; tick <= last; ++tick)
+        sum += spectrum_at(model, tick);
+    return sum;
+}
+
+/* An exact half: twice the magnitude is an odd multiple of the tick count. */
+static bool spectrum_tie(int64_t sum, uint64_t count)
+{
+    const uint64_t magnitude = sum < 0 ? (uint64_t)(-sum) : (uint64_t)sum;
+    return (2 * magnitude) % (2 * count) == count;
+}
+
+static void spectrum_tie_counts(const spectrum_model *model, size_t first_sample,
+                                size_t samples, unsigned *positive, unsigned *negative)
+{
+    *positive = *negative = 0;
+    for (size_t sample = first_sample; sample < first_sample + samples; ++sample) {
+        const int64_t sum = spectrum_interval_sum(model, sample);
+        if (!spectrum_tie(sum, ay_sample_tick(sample) - ay_interval_first_tick(sample) + 1))
+            continue;
+        if (sum > 0)
+            ++*positive;
+        else
+            ++*negative;
+    }
+}
+
+/* Measured 2026-12-18 in C on macOS arm64 before any threshold was pinned.
+ * Method: Hann window of 2400 samples, naive DFT, 20 Hz bins, power in bins 601
+ * to 1200 above 12 kHz, both signals normalised by the point reference's total
+ * power (the research table's unit-amplitude normalisation). Period 1: point
+ * 0.8752, averaged 0.0321, RMS ratio 0.1793 (4930.0 to 883.9). Period 2: point
+ * 0.8773, averaged 0.1536, RMS ratio 0.3920 (4930.0 to 1932.4). The bounds
+ * carry a 10 percent margin below the point share and 25 percent above the
+ * averaged share and RMS ratio. The measured point share exceeds the research
+ * estimates and the period 2 averaged share exceeds the 0.15 estimate, so the
+ * measured values are pinned instead of the estimates. */
+static const double spectrum_point_min[] = {0.787, 0.789};
+static const double spectrum_averaged_max[] = {0.041, 0.193};
+static const double spectrum_rms_ratio_max[] = {0.225, 0.491};
+
+/* Measured 2026-12-18 in C before any threshold was pinned: the following
+ * assertions record the point-sampled and averaged shares and the RMS ratio. */
+static void spectrum_test(void)
+{
+    static int16_t pcm[SPECTRUM_SAMPLES];
+    static int16_t point[SPECTRUM_WINDOW];
+    const unsigned periods[] = {1, 2};
+
+    for (size_t p = 0; p < sizeof(periods) / sizeof(*periods); ++p) {
+        const unsigned period = periods[p];
+        const fixture image = make_spectrum_cartridge((uint8_t)period, 15);
+        uint64_t marker_tick = 0;
+        const spectrum_model model = spectrum_model_for(&image, 15, period, &marker_tick);
+        size_t count = 0;
+        spectrum_capture(&image, pcm, &count);
+        CHECK(count == SPECTRUM_SAMPLES);
+        const size_t start = (size_t)ay_samples_before(marker_tick) + 1000;
+        CHECK(start + SPECTRUM_WINDOW <= count);
+        for (size_t k = 0; k < SPECTRUM_WINDOW; ++k) {
+            const size_t sample = start + k;
+            CHECK(pcm[sample] == ay_oracle_sample(spectrum_at, &model, sample));
+            point[k] = (int16_t)spectrum_at(&model, ay_sample_tick(sample));
+        }
+        double point_high = 0.0, point_total = 0.0, point_rms = 0.0;
+        double averaged_high = 0.0, averaged_total = 0.0, averaged_rms = 0.0;
+        spectrum_power(point, &point_high, &point_total, &point_rms);
+        spectrum_power(pcm + start, &averaged_high, &averaged_total, &averaged_rms);
+        /* Both signals are normalised by the point reference's total, the
+         * research table's unit-amplitude normalisation. */
+        const double point_share = point_high / point_total;
+        const double averaged_share = averaged_high / point_total;
+        const double rms_ratio = averaged_rms / point_rms;
+        CHECK(averaged_total <= point_total);
+        printf("spectrum period %u: point share %.4f rms %.1f, averaged share %.4f rms %.1f, "
+               "rms ratio %.4f\n",
+               period, point_share, point_rms, averaged_share, averaged_rms, rms_ratio);
+        CHECK(point_share > spectrum_point_min[p]);
+        CHECK(averaged_share < spectrum_averaged_max[p]);
+        CHECK(rms_ratio < spectrum_rms_ratio_max[p]);
+        /* The premise of the phase: period 1 must be at least 4x lower. */
+        CHECK(point_share >= 4.0 * averaged_share);
+    }
+
+    /* Rounding ties: volume 3 is level 53 (odd), so an 84-tick interval split
+     * 63/21 has an exact mean of 26.5. Scan periods 3 to 12 over the window and
+     * pin the first period with a tie of each sign. The scan found period 3
+     * first, with 16 positive and 17 negative ties in the 2400-sample window. */
+    unsigned chosen = 0, chosen_positive = 0, chosen_negative = 0;
+    for (unsigned period = 3; period <= 12 && chosen == 0; ++period) {
+        const fixture image = make_spectrum_cartridge((uint8_t)period, 3);
+        uint64_t marker_tick = 0;
+        const spectrum_model model = spectrum_model_for(&image, 3, period, &marker_tick);
+        const size_t start = (size_t)ay_samples_before(marker_tick) + 1000;
+        unsigned positive = 0, negative = 0;
+        spectrum_tie_counts(&model, start, SPECTRUM_WINDOW, &positive, &negative);
+        printf("tie scan period %u: %u positive, %u negative\n", period, positive, negative);
+        if (positive != 0 && negative != 0) {
+            chosen = period;
+            chosen_positive = positive;
+            chosen_negative = negative;
+        }
+    }
+    CHECK(chosen != 0);
+
+    const fixture image = make_spectrum_cartridge((uint8_t)chosen, 3);
+    uint64_t marker_tick = 0;
+    const spectrum_model model = spectrum_model_for(&image, 3, chosen, &marker_tick);
+    size_t count = 0;
+    spectrum_capture(&image, pcm, &count);
+    CHECK(count == SPECTRUM_SAMPLES);
+    const size_t start = (size_t)ay_samples_before(marker_tick) + 1000;
+    CHECK(start + SPECTRUM_WINDOW <= count);
+    unsigned positive = 0, negative = 0;
+    for (size_t k = 0; k < SPECTRUM_WINDOW; ++k) {
+        const size_t sample = start + k;
+        CHECK(pcm[sample] == ay_oracle_sample(spectrum_at, &model, sample));
+        const int64_t sum = spectrum_interval_sum(&model, sample);
+        if (!spectrum_tie(sum, ay_sample_tick(sample) - ay_interval_first_tick(sample) + 1))
+            continue;
+        if (sum > 0)
+            ++positive;
+        else
+            ++negative;
+    }
+    CHECK(positive == chosen_positive && negative == chosen_negative);
+    CHECK(positive >= 1 && negative >= 1);
+    printf("spectrum rounding tie period %u: %u positive, %u negative\n", chosen, positive,
+           negative);
+}
+
 typedef struct {
     const char *name;
     uint8_t bytes[3];
@@ -2159,6 +2411,8 @@ int main(int argc, char **argv)
         legacy_irq_test();
     else if (strcmp(argv[1], "rom-select") == 0)
         rom_select_native_test(NULL);
+    else if (strcmp(argv[1], "spectrum") == 0)
+        spectrum_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;
