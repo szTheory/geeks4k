@@ -143,6 +143,20 @@ for f in docs/playtest.md docs/release-notes.md; do
     done
 done
 for f in docs/playtest.md docs/release-notes.md; do
+    # The VSYNC length sentence contains a slash, so these use a vertical bar
+    # delimiter; the join above is repeated so the phrase is removed wherever
+    # it wraps.
+    pulse='A started VSYNC pulse is now counted to its width'
+    length='VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware'
+    join="awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f "
+    expect_reject "$f loses the VSYNC pulse sentence" "$f lacks the phrase: $pulse" \
+        "${join}'s|$pulse|removed|'"
+    expect_reject "$f loses the VSYNC length sentence" "$f lacks the phrase: $length" \
+        "${join}'s|$length|removed|'"
+    expect_reject "$f affirms VSYNC measurement" "$f lacks the phrase: $length" \
+        "${join}'s|CRTC 3/4 behaviour and was not measured|CRTC 3/4 behaviour and was measured|'"
+done
+for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms soft scroll measurement" "$f does not say the soft scroll behaviour is unmeasured" \
         "edit $f 's/None of the following soft scroll/All of the following soft scroll/'"
 done
