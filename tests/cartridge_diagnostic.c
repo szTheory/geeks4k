@@ -908,7 +908,7 @@ static void av_check_interval(gx4000 *machine, const tone_model *model, uint32_t
 
 /* A discarded prefix followed by audio must give exactly the tail of the
  * unsplit run, offset by the samples the prefix completed. */
-static void av_check_split(gx4000 *machine, const tone_model *model, uint32_t split,
+static void av_check_split(gx4000 *machine, uint32_t split,
                            const int16_t *first, size_t samples, uint32_t ticks)
 {
     static int16_t tail[2400];
@@ -923,7 +923,7 @@ static void av_check_split(gx4000 *machine, const tone_model *model, uint32_t sp
 
 /* A reset zeroes the running sum and the tick count together, so the PCM after
  * a mid-interval reset equals a fresh machine's. */
-static void av_check_reset(gx4000 *machine, const tone_model *model, uint32_t split,
+static void av_check_reset(gx4000 *machine, uint32_t split,
                            const int16_t *first, size_t samples, uint32_t ticks)
 {
     static int16_t buffer[2400];
@@ -971,8 +971,8 @@ static void av_interval_test(const fixture *image, const tone_model *model,
     for (size_t i = 0; i < sizeof(audible) / sizeof(*audible); ++i)
         av_check_interval(machine, model, audible[i]);
     for (size_t i = 0; i < sizeof(audible) / sizeof(*audible); ++i)
-        av_check_split(machine, model, audible[i], first, samples, ticks);
-    av_check_reset(machine, model, audible[3], first, samples, ticks);
+        av_check_split(machine, audible[i], first, samples, ticks);
+    av_check_reset(machine, audible[3], first, samples, ticks);
     gx4000_destroy(machine);
 }
 
