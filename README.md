@@ -36,13 +36,27 @@ acknowledge after some instructions is inferred from CPC IM 2 measurements.
 Applying any of these timings to the GX4000 is an inference. Where memory and
 I/O accesses land within a stretched cycle is unverified.
 
-The diagnostic uses a nominal PAL clock, a cropped 640×200 legacy display,
-and digital AY audio. Sound DMA runs all three channels in the order 0, 1, 2,
-without contention, each with load, pause with its prescaler, repeat, loop,
-no-op and stop. Its timing follows the Arnold V specification 1.4 and line
-counts reported from a real Amstrad 6128 Plus for one and three channels with
-one-cycle instructions. The two-channel spacing, a paused channel taking no
-slot and the eight-character spacing after a LOAD follow the specification and
+The diagnostic uses a nominal PAL clock and digital AY audio. The picture is a
+fixed 768x272 canvas with border at aspect 177:136, replacing a cropped 640x200
+picture at 4:3, so the 640x200 screen area is smaller on screen. On a Steam
+Deck's 1280x800 display it is by calculation about 868x588 at fit instead of
+about 1067x800, and integer scaling falls from 4x to 2x, assuming RetroArch
+fits by height at the core aspect, which has not been measured. The guest's
+HSYNC and VSYNC, through R2 and R7, place the picture: a 232-line screen is
+fully visible with standard sync, and overscan screens are clipped to the
+768x272 canvas. Native frames are 768x272 with a stride of 2304. After the first
+picture, a screen blanked with R1 or R6 zero shows border colour. Picture
+placement follows documents and emulator source, and
+placement was not measured on hardware. A picture can take a few frames to
+settle after a sync change. R8 display skew, blanking, interlace, monitor roll
+and sync loss, and half-character HSYNC shifts are not modelled.
+
+Sound DMA runs all three channels in the order 0, 1, 2, without contention,
+each with load, pause with its prescaler, repeat, loop, no-op and stop. Its
+timing follows the Arnold V specification 1.4 and line counts reported from a
+real Amstrad 6128 Plus for one and three channels with one-cycle instructions.
+The two-channel spacing, a paused channel taking no slot and the
+eight-character spacing after a LOAD follow the specification and
 are unmeasured. The offset from the real HSYNC edge is unverified, and applying
 any of it to the GX4000 is an inference. A pause count of 1 with a nonzero
 prescaler follows the specification formula and is unmeasured. Keeping pause

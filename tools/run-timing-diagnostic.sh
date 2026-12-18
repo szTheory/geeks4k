@@ -92,11 +92,11 @@ for log in "$task_tmp/unpaced-1.log" "$task_tmp/unpaced-2.log" "$task_tmp/paced.
         echo "timing diagnostic: fresh run did not reach the expected released 39-step witness" >&2
         exit 1
     }
-    grep -q '^CHECKPOINT run=48 .*frame_delta=39 progress=37 expected_increments=39 render_lag_frames=2 fire1=1 repeated_nonzero=1$' "$log" || {
+    grep -q '^CHECKPOINT run=48 .*frame_delta=39 progress=38 expected_increments=39 render_lag_frames=1 fire1=1 repeated_nonzero=1$' "$log" || {
         echo "timing diagnostic: held interval did not match the independent raster expectation" >&2
         exit 1
     }
-    grep -Eq '^INTERVAL start_run=8 end_run=48 elapsed_ns=[1-9][0-9]* run_delta=40 video_delta=40 frame_delta=39 progress_delta=37 expected_counter_delta=39 fire1_start=0 fire1_end=1 render_lag_frames=2$' "$log" || {
+    grep -Eq '^INTERVAL start_run=8 end_run=48 elapsed_ns=[1-9][0-9]* run_delta=40 video_delta=40 frame_delta=39 progress_delta=38 expected_counter_delta=39 fire1_start=0 fire1_end=1 render_lag_frames=1$' "$log" || {
         echo "timing diagnostic: interval deltas do not match the independent raster expectation" >&2
         exit 1
     }

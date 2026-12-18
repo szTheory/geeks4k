@@ -1,6 +1,6 @@
 # geeks4k release notes
 
-This is geeks4k version 0.11.0. It is a repository document and is not part of
+This is geeks4k version 0.13.0. It is a repository document and is not part of
 the playtest archive.
 
 ## What this release is
@@ -10,11 +10,53 @@ cartridges only.
 
 ## What changed since the previous prerelease
 
-- A sound list INT now interrupts the Z80 for its channel, with pending bits
-  and clearing at 6C0Fh.
-- The sound DMA interrupt cartridge joins the bundle.
-- The bundle now includes `geeks4k_libretro.info`, so RetroArch can show the
-  core's name. The file also declares the `cpr` extension.
+- The picture is now a fixed 768x272 canvas with border, at aspect 177:136.
+- The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
+- A screen blanked after the first picture now shows border colour.
+- Native frames are now 768x272 with a stride of 2304.
+- A started VSYNC pulse is now counted to its width, and the CRTC frame end no
+  longer cuts it short. PPI port B reads differently there and after R7, R9 or
+  R3 writes during a pulse, the pulse under way at reset lasts past register
+  setup, and the raster interrupt counter resynchronises only as a pulse
+  starts.
+- Each 48 kHz sound sample is now the average of the AY output over its
+  interval, so high tones are quieter and cleaner. Low tones and constant
+  levels keep their amplitude.
+
+## The picture
+
+- The picture is a fixed 768x272 canvas, mode 2 dots by scan lines, at aspect
+  177:136. Earlier builds showed a cropped 640x200 picture at 4:3.
+- The picture is placed by the guest's HSYNC and VSYNC, which follow its R2 and
+  R7 registers. The border is visible, a 232-line screen is fully visible with
+  standard sync, and overscan screens are clipped to the 768x272 canvas.
+- The 640x200 screen area is smaller on screen. On the Deck's 1280x800 display,
+  by calculation at fit, it is about 868x588 instead of about 1067x800. By the
+  same calculation, assuming RetroArch fits by height at the core aspect, which
+  has not been measured, integer scaling falls from 4x to 2x, since 3x needs
+  816 lines.
+- Native consumers of `gx4000_frame` now read width 768, height 272 and stride
+  2304. The functions are unchanged.
+- After the first picture, a screen blanked with R1 or R6 zero shows border
+  colour instead of holding the last picture.
+- A picture can take a few frames to settle after a sync change.
+
+Picture placement follows documents and emulator source, and placement was not
+measured on hardware. Not modelled: R8 display skew, blanking, interlace,
+monitor roll and sync loss, and half-character HSYNC shifts.
+
+VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
+hardware.
+
+## Sound
+
+Each 48 kHz sample is the average of the AY output over its interval, taken at
+the 4 MHz machine tick rate. High tones are quieter and cleaner, and low tones
+and constant levels keep their amplitude.
+
+The reference is an ideal box average, not a GX4000 recording. Audio has never
+been listened to, so how the quieter high tones sound is not known. The level
+table is unchanged.
 
 ## What the bundle contains
 
@@ -67,9 +109,11 @@ None of the following soft scroll behaviour was measured on hardware.
 ## Evidence
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
-RetroArch on a Steam Deck. These 0.11.0 files have not been run on a Steam
-Deck. Before handoff they are loaded in RetroArch 1.22.2 on a virtual display,
-which shows nothing about speed, sound output or controllers.
+RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.13.0 files
+have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
+1.22.2 on a virtual display, which shows nothing about speed, sound output or
+controllers.
 
 The release check uses the bundled cartridges in a headless Linux libretro
 frontend. Commercial game timing and physical pacing remain open. No commercial

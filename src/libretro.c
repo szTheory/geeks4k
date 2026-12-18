@@ -139,7 +139,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
     *info = (struct retro_system_av_info){
         .geometry = {
             GX4000_VIDEO_WIDTH, GX4000_VIDEO_HEIGHT, GX4000_VIDEO_WIDTH,
-            GX4000_VIDEO_HEIGHT, 4.0f / 3.0f
+            GX4000_VIDEO_HEIGHT, 177.0f / 136.0f
         },
         .timing = {(double)GX4000_TICK_RATE / PAL_FRAME_TICKS, GX4000_AUDIO_RATE}
     };

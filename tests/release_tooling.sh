@@ -129,17 +129,32 @@ expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'does not
 
 for f in docs/playtest.md docs/release-notes.md; do
     for phrase in 'soft scroll behaviour was measured' 'low three raster bits' \
-        'unresolved between emulators' '6C0Fh' 'have not been run on a Steam Deck' \
+        'unresolved between emulators' '768x272' '177:136' 'have not been run on a Steam Deck' \
+        'placement was not measured on hardware' \
         'loaded and unloaded two of its authored cartridges' \
-        'DMA interrupt behaviour was measured'; do
+        'DMA interrupt behaviour was measured' \
+        'high tones are quieter' 'never been listened to' 'not a GX4000 recording'; do
         # Join wrapped lines first, so the phrase is removed wherever it breaks.
         case $phrase in
-            6C0Fh) want="$f change list lacks: $phrase" ;;
+            768x272|177:136|'high tones are quieter') want="$f change list lacks: $phrase" ;;
             *) want="$f lacks the phrase: $phrase" ;;
         esac
         expect_reject "$f loses $phrase" "$want" \
             "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$phrase/removed/g'"
     done
+done
+for f in docs/playtest.md docs/release-notes.md; do
+    # The VSYNC length sentence contains a slash, so these use a vertical bar
+    # delimiter; the join above is repeated so the phrase is removed wherever
+    # it wraps.
+    length='VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware'
+    join="awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f "
+    expect_reject "$f loses the VSYNC pulse sentence" "$f lacks the phrase: A started VSYNC pulse is now counted to its width" \
+        "${join}'s|A started VSYNC pulse is now counted to its width|removed|'"
+    expect_reject "$f loses the VSYNC length sentence" "$f lacks the phrase: $length" \
+        "${join}'s|$length|removed|'"
+    expect_reject "$f affirms VSYNC measurement" "$f lacks the phrase: $length" \
+        "${join}'s|CRTC 3/4 behaviour and was not measured|CRTC 3/4 behaviour and was measured|'"
 done
 for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms soft scroll measurement" "$f does not say the soft scroll behaviour is unmeasured" \
@@ -148,7 +163,8 @@ done
 expect_reject 'guide affirms interrupt measurement' 'docs/playtest.md does not say the DMA interrupt behaviour is unmeasured' 'edit docs/playtest.md "s/None of this DMA interrupt/All of this DMA interrupt/"'
 expect_reject 'README affirms interrupt measurement' 'README.md does not say: None of this DMA interrupt' 'edit README.md "s/None of this$/All of this/"'
 expect_reject 'README affirms soft scroll measurement' 'README.md does not say: None of this was measured' 'edit README.md "s/None of this was measured/All of this was measured/"'
-expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These 0.11.0 files have been run on a Steam Deck." >>docs/playtest.md'
+expect_reject 'README affirms placement measurement' 'README.md does not say: placement was not measured on hardware' 'edit README.md "s/placement was not measured on hardware/placement was measured on hardware/"'
+expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
 expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'
 expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit .github/workflows/public-history.yml "/CFLAGS: -fsanitize/d"'

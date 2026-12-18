@@ -23,6 +23,27 @@ enum { FRAME_BYTES = GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT };
  * ACCC 1.11 section 4.4 reports the same 3 of 4 cadence for the ASICs. */
 enum { GX4000_WAIT_PHASE = 0 };
 
+/* The monitor places the picture by sync. A character lands 14 characters after
+ * its HSYNC start and a line 33 HSYNC starts after the rising VSYNC edge; both
+ * follow ACCC 1.11 sections 16.1 and 23. A VSYNC is accepted 295 periods or more
+ * after the last retrace and one is forced at 352, limits chosen to agree with
+ * the CPCEC and Caprice32 sources, read and not run. A period is 256 ticks,
+ * whatever the CRTC line length. Asking for 3 lines of VSYNC is a choice of
+ * this project, taken to mean the level is still high as the third line starts.
+ * A forced retrace restarting the row count follows both emulators and is an
+ * inference. None of these values was measured on hardware. The last two
+ * constants only stop counters: a level counted as stuck has no new rising
+ * edge, and the character position saturates when HSYNC is missing. */
+enum {
+    MONITOR_FIRST_CHARACTER = 14,
+    MONITOR_FIRST_ROW = 33,
+    MONITOR_MIN_PERIODS = 295,
+    MONITOR_FORCE_PERIODS = 352,
+    MONITOR_VSYNC_LINES = 3,
+    MONITOR_VSYNC_STUCK = MONITOR_VSYNC_LINES + 1,
+    MONITOR_LIMIT = 1024
+};
+
 /* CPC hardware-ink codes, in Gate Array order, as ASIC 0xGRB. */
 static const uint16_t legacy_ink[32] = {
     0x888, 0x888, 0xf08, 0xff8, 0x008, 0x0f8, 0x808, 0x8f8,
@@ -36,6 +57,8 @@ typedef struct {
     unsigned select;
     unsigned column;
     unsigned line;
+    bool vsync;           /* A VSYNC pulse is in progress. */
+    unsigned vsync_count; /* Its line starts so far, modulo 16. */
     unsigned hsync_remaining;
     unsigned start;
     unsigned start_row;
@@ -46,7 +69,14 @@ typedef struct {
     unsigned front;
     uint64_t frame_number;
     uint64_t frame_start;
-    bool drawing;
+    /* Monitor state. The CRTC frame reset leaves it alone. */
+    bool armed;               /* R1 and R6 have both been non-zero. */
+    bool retraced;            /* The beam has a vertical origin. */
+    unsigned beam_character;  /* Characters since HSYNC start. */
+    unsigned beam_row;        /* HSYNC starts since the vertical origin. */
+    unsigned vsync_lines;     /* Consecutive line starts with VSYNC high. */
+    unsigned vsync_rows;      /* HSYNC starts since the rising edge. */
+    uint64_t retrace_tick;
     uint8_t pixels[2][FRAME_BYTES];
 } gx4000_crtc;
 
@@ -63,6 +93,14 @@ typedef struct {
     uint8_t envelope_attack;
     bool envelope_holding;
     uint32_t sample_phase;
+    /* Box average of the mix over the current PCM interval. The worst case sum
+     * is 84 x 14790 = 1,242,360, far inside 32 bits. No save state exists
+     * (retro_serialize_size is 0), so these fields need no save code; a future
+     * save state must carry them. */
+    int32_t mix_sum;         /* Running sum of the mix over the interval. */
+    uint32_t interval_ticks; /* Ticks accumulated so far in the interval. */
+    int16_t mix;             /* Cached mixed output for the current tick. */
+    bool mix_stale;          /* The cached mix must be recomputed. */
 } gx4000_psg;
 
 typedef struct {
@@ -120,6 +158,9 @@ bool gx4000_reset(gx4000 *machine)
     if (machine->cart == NULL)
         return false;
     gx4000_hardware *hw = &machine->hw;
+    /* The memset zeroes mix_sum, interval_ticks, mix and mix_stale with the
+     * rest. Zero mix is the correct cached value for all-zero registers
+     * because level[0] is 0. */
     memset(hw, 0, sizeof(*hw));
     hw->lower_rom = true;
     hw->upper_rom = true;
@@ -129,6 +170,11 @@ bool gx4000_reset(gx4000 *machine)
     hw->psg.noise_lfsr = 1;
     hw->psg.envelope_step = 15;
     hw->pins = z80_init(&hw->cpu);
+    /* R7 is 0, so a pulse is in progress on line 0. Counting its lines from
+     * reset is a modelling choice, not a measurement. */
+    hw->crtc.vsync = true;
+    /* A level already high at reset is not a rising edge. */
+    hw->crtc.vsync_lines = MONITOR_VSYNC_STUCK;
     return true;
 }
 
@@ -192,6 +238,8 @@ static void psg_write(gx4000_psg *psg, unsigned reg, uint8_t value)
         psg->envelope_attack = (value & 4) != 0 ? 15 : 0;
         psg->envelope_holding = false;
     }
+    /* Both guest port writes and DMA list writes arrive here. */
+    psg->mix_stale = true;
 }
 
 static void ppi_drive_psg(gx4000_hardware *hw)
@@ -244,14 +292,8 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
     const gx4000_psg *psg = &hw->psg;
     if (reg == 2)
         return ppi->c;
-    if (reg == 1) {
-        const gx4000_crtc *crtc = &hw->crtc;
-        const unsigned vsync_line = (crtc->reg[7] & 127) * ((crtc->reg[9] & 31) + 1);
-        const unsigned width = crtc->reg[3] >> 4;
-        const bool vsync = crtc->line >= vsync_line &&
-                           crtc->line - vsync_line < (width == 0 ? 16 : width);
-        return (ppi->control & 2) != 0 ? (vsync ? 0xff : 0xfe) : 0xff;
-    }
+    if (reg == 1)
+        return (ppi->control & 2) != 0 ? (hw->crtc.vsync ? 0xff : 0xfe) : 0xff;
     if (reg == 0) {
         if ((ppi->control & 0x10) == 0)
             return ppi->a;
@@ -358,8 +400,6 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
     gx4000_crtc *crtc = &hw->crtc;
     const unsigned column = crtc->column;
     const unsigned line = crtc->line;
-    uint8_t *dst = crtc->pixels[crtc->front ^ 1u] +
-                   line * GX4000_RGB_STRIDE + column * 16 * 3;
     const unsigned row = line / character_height;
     const bool visible = column < crtc->reg[1] && row < (crtc->reg[6] & 127);
     unsigned ma = crtc->start + (row - crtc->start_row) * crtc->reg[1] + column;
@@ -390,6 +430,15 @@ static void draw_character(gx4000_hardware *hw, unsigned character_height)
     /* Bit 7 widens the border over the first character, sprites included. */
     if (column == 0 && (hw->asic.sscr & 0x80) != 0)
         memset(pens, 16, sizeof(pens));
+    /* The work above follows the CRTC; only the write depends on the beam. */
+    if (!crtc->retraced || crtc->beam_character < MONITOR_FIRST_CHARACTER ||
+        crtc->beam_character - MONITOR_FIRST_CHARACTER >= GX4000_VIDEO_WIDTH / 16 ||
+        crtc->beam_row < MONITOR_FIRST_ROW ||
+        crtc->beam_row - MONITOR_FIRST_ROW >= GX4000_VIDEO_HEIGHT)
+        return;
+    uint8_t *dst = crtc->pixels[crtc->front ^ 1u] +
+                   (crtc->beam_row - MONITOR_FIRST_ROW) * GX4000_RGB_STRIDE +
+                   (crtc->beam_character - MONITOR_FIRST_CHARACTER) * 16 * 3;
     for (unsigned dot = 0; dot < 16; ++dot) {
         const uint16_t rgb = hw->asic.ink[pens[dot]];
         *dst++ = (uint8_t)(((rgb >> 4) & 15) * 17);
@@ -423,15 +472,72 @@ static void clock_irq_divider(gx4000_hardware *hw)
         raise_raster_irq(hw);
 }
 
+/* Start a new picture with the beam on the given row, publishing the last one. */
+static void retrace(gx4000_hardware *hw, unsigned row)
+{
+    gx4000_crtc *crtc = &hw->crtc;
+    crtc->retraced = true;
+    crtc->beam_row = row;
+    crtc->retrace_tick = hw->ticks;
+    if (crtc->armed) {
+        crtc->front ^= 1;
+        ++crtc->frame_number;
+    }
+    memset(crtc->pixels[crtc->front ^ 1u], 0, FRAME_BYTES);
+}
+
+/* Called as each CRTC line starts. The VSYNC pulse follows ACCC 1.11 sections
+ * 14.2, 16.3 and 16.4.4 for CRTC types 3 and 4: it starts as line R7 * (R9 + 1)
+ * starts; R7 and R9 writes and the CRTC frame wrap then leave it alone; it ends
+ * when a 4-bit count of its lines matches R3 bits 4-7, read live, so 0 means 16
+ * and a width already passed wraps the count. This is documented CRTC
+ * behaviour, not measured on hardware by this project. Returns true as a pulse
+ * starts, which is what the raster interrupt counter resynchronises to. */
+static bool clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
+{
+    if (crtc->vsync) {
+        crtc->vsync_count = (crtc->vsync_count + 1) & 15;
+        if (crtc->vsync_count == crtc->reg[3] >> 4)
+            crtc->vsync = false;
+    }
+    if (!crtc->vsync && crtc->line == (crtc->reg[7] & 127) * character_height) {
+        crtc->vsync = true;
+        crtc->vsync_count = 0;
+        return true;
+    }
+    return false;
+}
+
+/* Called as each CRTC line starts. */
+static void clock_vsync_line(gx4000_hardware *hw)
+{
+    gx4000_crtc *crtc = &hw->crtc;
+    if (!crtc->vsync) {
+        crtc->vsync_lines = 0;
+        return;
+    }
+    if (crtc->vsync_lines == 0)
+        crtc->vsync_rows = 0;
+    if (crtc->vsync_lines >= MONITOR_VSYNC_STUCK)
+        return;
+    /* With no picture published yet there is no interval to measure. */
+    if (++crtc->vsync_lines == MONITOR_VSYNC_LINES &&
+        (crtc->frame_number == 0 ||
+         hw->ticks - crtc->retrace_tick >= MONITOR_MIN_PERIODS * 256))
+        retrace(hw, crtc->vsync_rows);
+}
+
 static void clock_crtc(gx4000_hardware *hw)
 {
     gx4000_crtc *crtc = &hw->crtc;
     const unsigned character_height = (crtc->reg[9] & 31) + 1;
     const unsigned frame_height = ((crtc->reg[4] & 127) + 1) * character_height +
                                   (crtc->reg[5] & 31);
-    if (crtc->drawing && crtc->column < GX4000_VIDEO_WIDTH / 16 &&
-        crtc->line < GX4000_VIDEO_HEIGHT)
-        draw_character(hw, character_height);
+    if (crtc->reg[1] != 0 && (crtc->reg[6] & 127) != 0)
+        crtc->armed = true;
+    draw_character(hw, character_height);
+    if (crtc->beam_character < MONITOR_LIMIT)
+        ++crtc->beam_character;
     ++crtc->column;
     if (crtc->column == crtc->reg[1] && hw->asic.unlocked && hw->asic.split_line != 0) {
         const unsigned row = crtc->line / character_height;
@@ -449,24 +555,21 @@ static void clock_crtc(gx4000_hardware *hw)
         if (++crtc->line >= frame_height) {
             crtc->line = 0;
             crtc->frame_start = hw->ticks;
-            if (crtc->drawing) {
-                crtc->front ^= 1;
-                ++crtc->frame_number;
-            }
-            crtc->drawing = crtc->reg[1] != 0 && (crtc->reg[6] & 127) != 0;
             crtc->start = ((crtc->reg[12] & 63) << 8) | crtc->reg[13];
             crtc->start_row = 0;
             crtc->split_pending = false;
-            if (crtc->drawing)
-                memset(crtc->pixels[crtc->front ^ 1u], 0, FRAME_BYTES);
         } else if (crtc->split_pending) {
             crtc->start = crtc->next_split_address;
             crtc->start_row = crtc->line / character_height;
             crtc->split_pending = false;
         }
-        if (crtc->line == (crtc->reg[7] & 127) * character_height)
+        if (clock_vsync_pulse(crtc, character_height))
             hw->irq_vsync_delay = 2;
+        clock_vsync_line(hw);
     }
+    /* Forced after acceptance, so a VSYNC on the same tick wins. */
+    if (hw->ticks - crtc->retrace_tick >= MONITOR_FORCE_PERIODS * 256)
+        retrace(hw, 0);
     if (crtc->hsync_remaining != 0 && --crtc->hsync_remaining == 0)
         clock_irq_divider(hw);
     uint16_t load;
@@ -475,6 +578,9 @@ static void clock_crtc(gx4000_hardware *hw)
     if (crtc->hsync_remaining == 0 && crtc->column == crtc->reg[2]) {
         const unsigned width = crtc->reg[3] & 15;
         crtc->hsync_remaining = width == 0 ? 16 : width;
+        crtc->beam_character = 0;
+        ++crtc->beam_row;
+        ++crtc->vsync_rows;
         gx4000_asic_dma_hsync(&hw->asic);
         if (hw->asic.pri != 0 && crtc->line == hw->asic.pri)
             raise_raster_irq(hw);
@@ -586,6 +692,7 @@ static void clock_psg(gx4000_psg *psg)
         }
     }
     clock_psg_envelope(psg);
+    psg->mix_stale = true;
 }
 
 static int16_t psg_sample(const gx4000_psg *psg)
@@ -608,6 +715,16 @@ static int16_t psg_sample(const gx4000_psg *psg)
     return (int16_t)mix;
 }
 
+/* Round half away from zero. The divisor is the actual tick count of the
+ * interval and is never a constant; ties go away from zero. The unsigned
+ * magnitude keeps the most negative sum from overflowing on negation. */
+static int16_t psg_average(int32_t sum, uint32_t ticks)
+{
+    const uint32_t magnitude = (uint32_t)(sum < 0 ? -(int64_t)sum : sum);
+    const int32_t mean = (int32_t)((2u * magnitude + ticks) / (2u * ticks));
+    return (int16_t)(sum < 0 ? -mean : mean);
+}
+
 static void advance(gx4000 *machine, uint32_t ticks, int16_t *pcm)
 {
     gx4000_hardware *hw = &machine->hw;
@@ -619,11 +736,28 @@ static void advance(gx4000 *machine, uint32_t ticks, int16_t *pcm)
         /* Check the 1 MHz PSG dividers every eight input clocks. */
         if ((hw->ticks & 31) == 0)
             clock_psg(&hw->psg);
+        /* Interval rule: sample k covers the ticks after the previous sample's
+         * last tick up to and including its own last tick, the first sample
+         * starting at tick 1; tick t counts the mix as it stands once tick t's
+         * CPU, CRTC, DMA and PSG clocks have run, which is the state the
+         * point-sampled output read at the end of tick t; a change that takes
+         * effect in the first tick of the next interval therefore lands in the
+         * next interval. */
+        if (hw->psg.mix_stale) {
+            hw->psg.mix = psg_sample(&hw->psg);
+            hw->psg.mix_stale = false;
+        }
+        hw->psg.mix_sum += hw->psg.mix;
+        ++hw->psg.interval_ticks;
         hw->psg.sample_phase += GX4000_AUDIO_RATE;
         if (hw->psg.sample_phase >= GX4000_TICK_RATE) {
+            const int16_t sample =
+                psg_average(hw->psg.mix_sum, hw->psg.interval_ticks);
             hw->psg.sample_phase -= GX4000_TICK_RATE;
+            hw->psg.mix_sum = 0;
+            hw->psg.interval_ticks = 0;
             if (pcm != NULL)
-                *pcm++ = psg_sample(&hw->psg);
+                *pcm++ = sample;
         }
     }
 }
@@ -718,4 +852,10 @@ uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine)
 uint8_t gx4000_diagnostic_ay_register(const gx4000 *machine, unsigned reg)
 {
     return reg < 16 ? machine->hw.psg.reg[reg] : 0;
+}
+
+void gx4000_diagnostic_interval(const gx4000 *machine, int32_t *sum, uint32_t *ticks)
+{
+    *sum = machine->hw.psg.mix_sum;
+    *ticks = machine->hw.psg.interval_ticks;
 }
