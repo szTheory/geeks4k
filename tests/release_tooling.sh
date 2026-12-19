@@ -171,6 +171,22 @@ expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit 
 expect_reject 'public tree step removed' 'public-history.yml line: run: tests/public_tree_gate.sh' 'edit .github/workflows/public-history.yml "/run: tests\/public_tree_gate/d"'
 expect_reject 'history check removed' 'public-history.yml line: - run: tools/check-public-tree.sh' 'edit .github/workflows/public-history.yml "/run: tools\/check-public-tree/d"'
 
+# ---- ES-DE snippet and guide ----
+
+expect_reject 'workflow xmllint install removed' \
+    'public-history.yml line: run: sudo apt-get update && sudo apt-get install -y libxml2-utils' \
+    'edit .github/workflows/public-history.yml "/run: sudo apt-get update/d"'
+expect_reject 'snippet core renamed' 'snippet core: found 0, expected 1' \
+    'edit docs/es-de/es_systems.xml "s/geeks4k_libretro/geeks5k_libretro/"'
+expect_reject 'snippet extension changed' 'snippet extension: found 0, expected 1' \
+    'edit docs/es-de/es_systems.xml "s|<extension>.cpr .CPR</extension>|<extension>.bin .BIN</extension>|"'
+expect_reject 'snippet platform removed' 'snippet platform: found 0, expected 1' \
+    'edit docs/es-de/es_systems.xml "/<platform>gx4000<\/platform>/d"'
+expect_reject 'guide loses the restart instruction' 'guide does not say ES-DE must be started again' \
+    'edit docs/playtest.md "s/started again/reloaded/"'
+expect_reject 'guide loses the save location' 'guide does not say where to save the file' \
+    'edit docs/playtest.md "s|~/ES-DE/custom_systems/es_systems.xml|the ES-DE config folder|g"'
+
 # ---- core info file ----
 
 expect_reject 'info display name edited' 'src/geeks4k_libretro.info line: display_name = "Amstrad - GX4000 (geeks4k)": found 0, expected 1' 'edit src/geeks4k_libretro.info "/^display_name/s/(geeks4k)/(other)/"'
