@@ -133,7 +133,7 @@ done
 # skip for a missing mandatory tag.
 snippet=docs/es-de/es_systems.xml
 if ! command -v xmllint >/dev/null 2>&1; then
-    fail 'xmllint is missing; install libxml2-utils'
+    fail 'xmllint is missing; install libxml2-utils on Debian/Ubuntu (macOS includes it)'
 elif ! xmllint --noout --nonet "$snippet" 2>/dev/null; then
     fail "$snippet is not well-formed XML"
 fi

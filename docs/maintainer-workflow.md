@@ -31,6 +31,11 @@ check named `required`. The `Platforms` workflow builds and tests on Linux, macO
 and Windows weekly when `main` has changed, and on request. The libretro tests need
 a POSIX host, so Windows runs the machine tests and builds the core.
 
+The local and release checks also need `xmllint` (the `libxml2-utils` package on
+Debian/Ubuntu; macOS includes it) because `tools/check-consistency.sh` validates
+the ES-DE snippet before the build. Install it in any container or image that
+runs `tools/check.sh`.
+
 Publish with `tools/publish-release.sh <tag> <notes file> <asset>...`. The order
 is fixed. Push the release branch and open a pull request to `main`. Run the
 platforms workflow on the release branch at the commit that will be tagged with
