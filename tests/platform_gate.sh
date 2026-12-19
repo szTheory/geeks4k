@@ -90,4 +90,35 @@ jobs success success > "$work/jobs.json"
 run pull_request $sha > "$work/runs.json"; expect refuse 'pull request run'
 run schedule ffffffffffffffffffffffffffffffffffffffff > "$work/runs.json"; expect refuse 'other commit'
 echo '{"workflow_runs":[]}' > "$work/runs.json"; expect refuse 'no runs'
-echo 'platform gate: 14 cases passed'
+run workflow_dispatch $sha > "$work/runs.json"
+
+archive missing.tar $sha
+assets="$work/missing.tar"
+expect refuse 'missing sidecar' 'has no .sha256 sidecar'
+
+archive empty.tar $sha
+: > "$work/empty.tar.sha256"
+assets="$work/empty.tar $work/empty.tar.sha256"
+expect refuse 'empty sidecar' 'is empty'
+
+archive unparseable.tar $sha
+printf 'not-a-digest  %s\n' "$(basename "$work/unparseable.tar")" > "$work/unparseable.tar.sha256"
+assets="$work/unparseable.tar $work/unparseable.tar.sha256"
+expect refuse 'unparseable sidecar' 'is not a sha256 sidecar'
+
+archive mismatch.tar $sha
+printf '%064d  %s\n' 0 "$(basename "$work/mismatch.tar")" > "$work/mismatch.tar.sha256"
+assets="$work/mismatch.tar $work/mismatch.tar.sha256"
+expect refuse 'digest mismatch' 'does not match'
+
+archive wrongname.tar $sha
+printf '%s  %s\n' "$(hash_file "$work/wrongname.tar")" 'another.tar' > "$work/wrongname.tar.sha256"
+assets="$work/wrongname.tar $work/wrongname.tar.sha256"
+expect refuse 'wrong name' 'does not name'
+
+archive length.tar $sha
+printf '%s0  %s\n' "$(hash_file "$work/length.tar")" "$(basename "$work/length.tar")" > "$work/length.tar.sha256"
+assets="$work/length.tar $work/length.tar.sha256"
+expect refuse '65-digit digest' 'is not a sha256 sidecar'
+
+echo 'platform gate: 20 cases passed'
