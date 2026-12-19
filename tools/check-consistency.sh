@@ -369,6 +369,8 @@ for f in "$guide" "$notes"; do
 done
 
 # --- Section: hosted checks --------------------------------------------------
+# Both Linux jobs that run tools/check.sh install xmllint first; the macOS job
+# already has the system copy and the Windows job does not run the check.
 f=.github/workflows/public-history.yml
 for line in '- run: tools/check-public-tree.sh --history HEAD' \
     'run: sudo apt-get update && sudo apt-get install -y libxml2-utils' \
@@ -376,6 +378,9 @@ for line in '- run: tools/check-public-tree.sh --history HEAD' \
     'run: tests/platform_gate.sh' 'run: tests/public_tree_gate.sh'; do
     want "$f line: $line" "$(exact_count $f "$line")" 1
 done
+f=.github/workflows/platforms.yml
+want "$f line: xmllint install" \
+    "$(exact_count "$f" 'run: sudo apt-get update && sudo apt-get install -y libxml2-utils')" 1
 
 for f in "$guide" README.md; do
     if [ -f "$f" ] && norm "$f" | grep -qF -- "$stale"; then

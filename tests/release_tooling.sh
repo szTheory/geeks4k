@@ -176,6 +176,9 @@ expect_reject 'history check removed' 'public-history.yml line: - run: tools/che
 expect_reject 'workflow xmllint install removed' \
     'public-history.yml line: run: sudo apt-get update && sudo apt-get install -y libxml2-utils' \
     'edit .github/workflows/public-history.yml "/run: sudo apt-get update/d"'
+expect_reject 'platforms xmllint install removed' \
+    'platforms.yml line: xmllint install: found 0, expected 1' \
+    'edit .github/workflows/platforms.yml "/run: sudo apt-get update/d"'
 expect_reject 'snippet core renamed' 'snippet core: found 0, expected 1' \
     'edit docs/es-de/es_systems.xml "s/geeks4k_libretro/geeks5k_libretro/"'
 expect_reject 'snippet extension changed' 'snippet extension: found 0, expected 1' \
