@@ -342,6 +342,32 @@ for f in "$guide" "$notes" README.md; do
     fi
 done
 
+# --- Section: measured wording and the publish order -------------------------
+# The measured facts and the publish order are the public record, so the cheap
+# gate pins them. The retired audibility wording must not return.
+for f in "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    for phrase in 'Plus/GX4000 level' 'half-bright colours are darker' \
+        'value 6 of 15' 'no GX4000 hardware was measured'; do
+        norm "$f" | grep -qF -- "$phrase" ||
+            fail "$f lacks the colour phrase: $phrase"
+    done
+    norm "$f" | grep -qF -- 'power above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total power' ||
+        fail "$f lacks the measured high-band sentence"
+done
+workflow=docs/maintainer-workflow.md
+for phrase in 'tag the pull request' 'gh workflow run platforms.yml --ref' '.sha256 sidecar'; do
+    norm "$workflow" | grep -qF -- "$phrase" ||
+        fail "$workflow lacks the publish-order phrase: $phrase"
+done
+retired='barely audible|quieter and cleaner'
+for f in "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    if norm "$f" | grep -Eiq -- "$retired"; then
+        fail "$f carries the retired audibility wording"
+    fi
+done
+
 # --- Section: hosted checks --------------------------------------------------
 f=.github/workflows/public-history.yml
 for line in '- run: tools/check-public-tree.sh --history HEAD' \

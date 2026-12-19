@@ -187,6 +187,25 @@ expect_reject 'guide loses the restart instruction' 'guide does not say ES-DE mu
 expect_reject 'guide loses the save location' 'guide does not say where to save the file' \
     'edit docs/playtest.md "s|~/ES-DE/custom_systems/es_systems.xml|the ES-DE config folder|g"'
 
+# ---- measured wording and publish order ----
+
+expect_reject 'workflow loses the tag-the-PR-head rule' \
+    'docs/maintainer-workflow.md lacks the publish-order phrase: tag the pull request' \
+    "edit docs/maintainer-workflow.md 's/[Tt]ag the pull request/[Tt]ag the release/g'"
+expect_reject 'notes lose the colour explanation' \
+    'docs/release-notes.md lacks the colour phrase: value 6 of 15' \
+    "edit docs/release-notes.md 's/value 6 of 15/value 7 of 15/'"
+join="awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/release-notes.md >docs/release-notes.md.joined && mv docs/release-notes.md.joined docs/release-notes.md && edit docs/release-notes.md "
+expect_reject 'notes lose the measured high-band sentence' \
+    'docs/release-notes.md lacks the measured high-band sentence' \
+    "${join}'s/power above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total power/removed/g'"
+expect_reject 'guide reintroduces barely audible' \
+    'docs/playtest.md carries the retired audibility wording' \
+    'printf "%s\n" "A barely audible tone." >>docs/playtest.md'
+expect_reject 'notes reintroduce quieter and cleaner' \
+    'docs/release-notes.md carries the retired audibility wording' \
+    'printf "%s\n" "The output is quieter and cleaner." >>docs/release-notes.md'
+
 # ---- core info file ----
 
 expect_reject 'info display name edited' 'src/geeks4k_libretro.info line: display_name = "Amstrad - GX4000 (geeks4k)": found 0, expected 1' 'edit src/geeks4k_libretro.info "/^display_name/s/(geeks4k)/(other)/"'
