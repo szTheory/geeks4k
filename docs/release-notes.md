@@ -23,6 +23,8 @@ cartridges only.
   interval, so high tones are quieter: in the measured highest tone, power
   above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total
   power. Low tones and constant levels keep their amplitude.
+- Legacy gate-array half-intensity colours now use the Plus/GX4000 level, so
+  half-bright colours are darker. Full-bright and black are unchanged.
 
 ## The picture
 
@@ -41,6 +43,10 @@ cartridges only.
 - After the first picture, a screen blanked with R1 or R6 zero shows border
   colour instead of holding the last picture.
 - A picture can take a few frames to settle after a sync change.
+
+The legacy palette has three levels per channel: off, half and full. The half
+level is the Plus/GX4000 value 6 of 15, from CPCEC's ASIC palette table; no
+GX4000 hardware was measured.
 
 Picture placement follows documents and emulator source, and placement was not
 measured on hardware. Not modelled: R8 display skew, blanking, interlace,
