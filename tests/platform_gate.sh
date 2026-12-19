@@ -69,6 +69,8 @@ expect() { # pass|refuse, case name, expected message if it matters
 run workflow_dispatch $sha > "$work/runs.json"; jobs success success > "$work/jobs.json"
 assets="$work/good.tar $work/good.tar.sha256"
 expect pass 'all passed'
+assets="$work/good.tar"
+expect pass 'sidecar next to the archive'
 assets="$work/good.tar $work/good.tar.sha256 $work/stale.tar $work/stale.tar.sha256"
 expect refuse 'stale archive' 'was not built from'
 assets="$work/good.tar $work/good.tar.sha256 $work/unmarked.tar $work/unmarked.tar.sha256"
@@ -121,4 +123,4 @@ printf '%s0  %s\n' "$(hash_file "$work/length.tar")" "$(basename "$work/length.t
 assets="$work/length.tar $work/length.tar.sha256"
 expect refuse '65-digit digest' 'is not a sha256 sidecar'
 
-echo 'platform gate: 20 cases passed'
+echo 'platform gate: 21 cases passed'

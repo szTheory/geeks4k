@@ -49,4 +49,6 @@ The gate refuses unless the Linux, macOS and Windows jobs passed for the tagged
 commit, a pull request run of `Public history` passed for it, at least one
 `.tar` asset is given, the tag is `v` followed by that commit's `VERSION`, each
 `.tar` asset names that commit in its `BUILD.txt`, and each `.tar` asset has a
-.sha256 sidecar that names that archive and matches its digest.
+.sha256 sidecar that names that archive and matches its digest. Pass the sidecar
+as an asset or leave it next to the archive; the gate accepts either and
+uploads it with the release.

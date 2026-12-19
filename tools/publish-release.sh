@@ -58,7 +58,9 @@ check_sidecar() { # archive sidecar
         { printf '%s does not match %s\n' "$2" "$1" >&2; exit 1; }
 }
 
-# Each archive must carry a sidecar naming that archive with its digest.
+# Each archive must carry a sidecar naming that archive with its digest. The
+# sidecar may be passed as an asset or sit next to the archive; either way it
+# is uploaded with the release.
 for asset; do
     case "$asset" in
         *.tar)
@@ -68,6 +70,12 @@ for asset; do
                     sidecar=$candidate
                 fi
             done
+            if [ -z "$sidecar" ] && [ -f "$asset.sha256" ]; then
+                sidecar=$asset.sha256
+                # The for list was expanded at entry, so this only grows the
+                # asset list that gh release create uploads below.
+                set -- "$@" "$sidecar"
+            fi
             [ -n "$sidecar" ] ||
                 { printf '%s has no .sha256 sidecar\n' "$asset" >&2; exit 1; }
             check_sidecar "$asset" "$sidecar" ;;
