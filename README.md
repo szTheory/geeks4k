@@ -139,7 +139,8 @@ The release builder compiles a fresh snapshot of the commit and records the
 source and checksums of the core, diagnostic, and bundled cartridges. The
 packager checks that record before staging and writes the verified source
 commit to `BUILD.txt`. The Linux bundle includes nine authored cartridges,
-the core, its core info file, checksums, and the [playtest guide](docs/playtest.md). Ordinary
+the core, its core info file, checksums, and the [playtest guide](docs/playtest.md),
+which includes an [ES-DE setup](docs/playtest.md#es-de-setup) section. Ordinary
 CMake builds work with local edits. Use the release builder for packaging.
 The local record assumes a trusted builder and is unsigned. Published builds are
 on the [Releases page](https://github.com/szTheory/geeks4k/releases).

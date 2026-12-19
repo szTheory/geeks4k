@@ -255,6 +255,26 @@ fi
 
 # --- Section: documents and unmeasured claims --------------------------------
 notes=docs/release-notes.md
+
+# --- Section: ES-DE guide ----------------------------------------------------
+# The guide is the only install instruction for the ES-DE route.
+if [ -f "$guide" ]; then
+    norm "$guide" | grep -qF -- '~/.var/app/org.libretro.RetroArch/config/retroarch/cores' ||
+        fail 'guide does not name the Flatpak core path'
+    norm "$guide" | grep -qF -- '~/ES-DE/custom_systems/es_systems.xml' ||
+        fail 'guide does not say where to save the file: ~/ES-DE/custom_systems/es_systems.xml'
+    norm "$guide" | grep -qF -- 'defaults to Caprice32' ||
+        fail 'guide does not say the bundled gx4000 system defaults to Caprice32'
+    norm "$guide" | grep -qF -- '/app/share/libretro/info' ||
+        fail 'guide does not name the core info path'
+    norm "$guide" | grep -qF -- 'started again' ||
+        fail 'guide does not say ES-DE must be started again'
+    for line in '<name>gx4000</name>' '<extension>.cpr .CPR</extension>' \
+        '<command label="geeks4k">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/geeks4k_libretro.so %ROM%</command>'; do
+        want "guide inline XML line: $line" "$(exact_count "$guide" "$line")" 1
+    done
+fi
+
 phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then

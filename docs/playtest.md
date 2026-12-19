@@ -35,6 +35,48 @@ controllers. The Steam Deck steps below have not been tried with these files.
 See [RetroArch's manual core installation guide](https://docs.libretro.com/guides/download-cores/)
 for help locating the cores directory.
 
+## ES-DE setup
+
+ES-DE's bundled `gx4000` system defaults to Caprice32, so a fresh ES-DE setup
+launches a `.cpr` file with the wrong core. The entry below overrides that
+system by name and launches `geeks4k_libretro.so` instead. ES-DE does not read
+the core info file: `geeks4k_libretro.info` only changes the name RetroArch
+shows, and the core still loads without it. On the RetroArch Flatpak the core
+info directory is `/app/share/libretro/info`, which is read-only.
+
+1. Save the following as `~/ES-DE/custom_systems/es_systems.xml`, creating the
+   `custom_systems` folder if it is missing. On a Steam Deck that is
+   `/home/deck/ES-DE/custom_systems/es_systems.xml`.
+
+```xml
+<?xml version="1.0"?>
+<systemList>
+    <system>
+        <name>gx4000</name>
+        <fullname>Amstrad GX4000</fullname>
+        <path>%ROMPATH%/gx4000</path>
+        <extension>.cpr .CPR</extension>
+        <command label="geeks4k">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/geeks4k_libretro.so %ROM%</command>
+        <platform>gx4000</platform>
+        <theme>gx4000</theme>
+    </system>
+</systemList>
+```
+
+2. Put the `.cpr` files in the `gx4000` ROM folder that ES-DE uses, and put
+   `geeks4k_libretro.so` in the RetroArch cores folder. On the RetroArch
+   Flatpak that folder is
+   `~/.var/app/org.libretro.RetroArch/config/retroarch/cores`. ES-DE resolves
+   RetroArch and the core through its own find rules, so a system Flatpak or a
+   distro install works too.
+3. Quit ES-DE completely and start it again. A config reload or a ROM rescan
+   does not reload `custom_systems`, so ES-DE must be started again for the new
+   entry to appear.
+
+The command above works for the Flatpak, AppImage and distro RetroArch. If
+ES-DE cannot find the core, use the literal Flatpak command instead:
+`flatpak run org.libretro.RetroArch -L ~/.var/app/org.libretro.RetroArch/config/retroarch/cores/geeks4k_libretro.so %ROM%`.
+
 ## What is in the archive
 
 The archive holds these files and no others. The checksum file covers the core,
