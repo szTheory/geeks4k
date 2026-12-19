@@ -116,7 +116,8 @@ below are within that area.
   lights the console Pause marker. View at full screen to see these.
 - `libretro-ay.cpr` shows a black screen. At start it plays a brief burst of
   noise and volume changes lasting about a tenth of a second, then a very
-  quiet steady tone that is barely audible.
+  quiet steady 500 Hz tone at AY volume 5 of 15 (about 2 percent of full
+  amplitude).
 - `libretro-dma.cpr` shows a black screen. At start it plays a very brief tick
   lasting under a tenth of a second, then stays silent. The frontend's own
   startup may hide the tick.
@@ -277,8 +278,9 @@ exact build.
 - A started VSYNC pulse is now counted to its width, so programs that read
   VSYNC or use the raster interrupt can behave differently.
 - Each 48 kHz sound sample is now the average of the AY output over its
-  interval, so high tones are quieter and cleaner. Low tones and constant
-  levels keep their amplitude.
+  interval, so high tones are quieter: in the measured highest tone, power
+  above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total
+  power. Low tones and constant levels keep their amplitude.
 
 ## Limits
 

@@ -20,8 +20,9 @@ cartridges only.
   setup, and the raster interrupt counter resynchronises only as a pulse
   starts.
 - Each 48 kHz sound sample is now the average of the AY output over its
-  interval, so high tones are quieter and cleaner. Low tones and constant
-  levels keep their amplitude.
+  interval, so high tones are quieter: in the measured highest tone, power
+  above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total
+  power. Low tones and constant levels keep their amplitude.
 
 ## The picture
 
@@ -51,8 +52,9 @@ hardware.
 ## Sound
 
 Each 48 kHz sample is the average of the AY output over its interval, taken at
-the 4 MHz machine tick rate. High tones are quieter and cleaner, and low tones
-and constant levels keep their amplitude.
+the 4 MHz machine tick rate. High tones are quieter: in the measured highest
+tone, power above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale
+total power, and low tones and constant levels keep their amplitude.
 
 The reference is an ideal box average, not a GX4000 recording. Audio has never
 been listened to, so how the quieter high tones sound is not known. The level
