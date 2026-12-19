@@ -126,6 +126,26 @@ for line in '.library_name = "geeks4k",' '.valid_extensions = "cpr",'; do
     want "src/libretro.c line: $line" "$(exact_count src/libretro.c "$line")" 1
 done
 
+# --- Section: ES-DE custom-system snippet ------------------------------------
+# The snippet replaces the bundled gx4000 system, so ES-DE skips the bundled
+# entry and every mandatory element must be present. xmllint proves only that
+# the XML is well-formed; the pins below are what refuse an entry ES-DE would
+# skip for a missing mandatory tag.
+snippet=docs/es-de/es_systems.xml
+if ! command -v xmllint >/dev/null 2>&1; then
+    fail 'xmllint is missing; install libxml2-utils'
+elif ! xmllint --noout --nonet "$snippet" 2>/dev/null; then
+    fail "$snippet is not well-formed XML"
+fi
+want 'snippet name' "$(exact_count "$snippet" '<name>gx4000</name>')" 1
+want 'snippet fullname' "$(exact_count "$snippet" '<fullname>Amstrad GX4000</fullname>')" 1
+want 'snippet path' "$(exact_count "$snippet" '<path>%ROMPATH%/gx4000</path>')" 1
+want 'snippet extension' "$(exact_count "$snippet" '<extension>.cpr .CPR</extension>')" 1
+want 'snippet command' "$(exact_count "$snippet" '<command label="geeks4k">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/geeks4k_libretro.so %ROM%</command>')" 1
+want 'snippet platform' "$(exact_count "$snippet" '<platform>gx4000</platform>')" 1
+want 'snippet theme' "$(exact_count "$snippet" '<theme>gx4000</theme>')" 1
+want 'snippet core' "$(ere_count "$snippet" 'geeks4k_libretro\.so')" 1
+
 # --- Section: shared helpers for the sections below --------------------------
 # norm FILE: the file's text on one line with blanks squeezed, so wrapping
 # never hides or invents a match.
@@ -305,6 +325,7 @@ done
 # --- Section: hosted checks --------------------------------------------------
 f=.github/workflows/public-history.yml
 for line in '- run: tools/check-public-tree.sh --history HEAD' \
+    'run: sudo apt-get update && sudo apt-get install -y libxml2-utils' \
     'CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=all -g' \
     'run: tests/platform_gate.sh' 'run: tests/public_tree_gate.sh'; do
     want "$f line: $line" "$(exact_count $f "$line")" 1
