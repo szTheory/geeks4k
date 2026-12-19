@@ -145,6 +145,9 @@ want 'snippet command' "$(exact_count "$snippet" '<command label="geeks4k">%EMUL
 want 'snippet platform' "$(exact_count "$snippet" '<platform>gx4000</platform>')" 1
 want 'snippet theme' "$(exact_count "$snippet" '<theme>gx4000</theme>')" 1
 want 'snippet core' "$(ere_count "$snippet" 'geeks4k_libretro\.so')" 1
+# Override only the bundled gx4000 system; a second system must be refused.
+want 'snippet systems' "$(exact_count "$snippet" '<system>')" 1
+want 'snippet system list close' "$(exact_count "$snippet" '</systemList>')" 1
 
 # --- Section: shared helpers for the sections below --------------------------
 # norm FILE: the file's text on one line with blanks squeezed, so wrapping

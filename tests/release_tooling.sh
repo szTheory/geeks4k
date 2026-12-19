@@ -185,6 +185,8 @@ expect_reject 'snippet extension changed' 'snippet extension: found 0, expected 
     'edit docs/es-de/es_systems.xml "s|<extension>.cpr .CPR</extension>|<extension>.bin .BIN</extension>|"'
 expect_reject 'snippet platform removed' 'snippet platform: found 0, expected 1' \
     'edit docs/es-de/es_systems.xml "/<platform>gx4000<\/platform>/d"'
+expect_reject 'snippet gains a second system' 'snippet systems: found 2, expected 1' \
+    'awk "/<\/systemList>/ { print \"    <system>\"; print \"    </system>\" } { print }" docs/es-de/es_systems.xml > docs/es-de/es_systems.xml.new && mv docs/es-de/es_systems.xml.new docs/es-de/es_systems.xml'
 expect_reject 'guide loses the restart instruction' 'guide does not say ES-DE must be started again' \
     'edit docs/playtest.md "s/started again/reloaded/"'
 expect_reject 'guide loses the save location' 'guide does not say where to save the file' \
