@@ -215,6 +215,8 @@ static void legacy_ink_test(void)
         uint8_t pen, border;
         colour inside, outside;
     } cases[] = {
+        {0x16, 0x0c, {0, 102, 0}, {255, 0, 0}},        /* half green / full red */
+        {0x14, 0x04, {0, 0, 0}, {0, 0, 102}},          /* black / half blue */
         {0x00, 0x0b, {102, 102, 102}, {255, 255, 255}} /* half grey / full white */
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
