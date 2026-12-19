@@ -32,17 +32,32 @@ archive() { # file name, source commit
     printf 'Source commit %s\n' "$2" > "$work/BUILD.txt"
     tar -cf "$work/$1" -C "$work" BUILD.txt
 }
+hash_file() { # file
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | cut -d' ' -f1
+    else
+        printf '%s\n' 'sha256sum or shasum is required' >&2
+        exit 1
+    fi
+}
+sidecar() { # archive
+    printf '%s  %s\n' "$(hash_file "$1")" "$(basename "$1")" > "$1.sha256"
+}
 archive good.tar $sha
 archive stale.tar ffffffffffffffffffffffffffffffffffffffff
 tar -cf "$work/unmarked.tar" -C "$work" gh
-: > "$work/good.tar.sha256"
+sidecar "$work/good.tar"
+sidecar "$work/stale.tar"
+sidecar "$work/unmarked.tar"
 tag=v0.0.0
-asset=$work/good.tar.sha256 # uploaded after good.tar
+assets=
 echo 1 > "$work/pr-runs"
-first=$work/good.tar
 expect() { # pass|refuse, case name, expected message if it matters
     rm -f "$work/published"
-    if "$root/tools/publish-release.sh" "$tag" notes "$first" "$asset" \
+    # shellcheck disable=SC2086
+    if "$root/tools/publish-release.sh" "$tag" notes $assets \
         >/dev/null 2>"$work/err"; then got=pass; else got=refuse; fi
     if [ "$got" = pass ]; then [ -f "$work/published" ] || got=unpublished
     else [ ! -f "$work/published" ] || got=published; fi
@@ -52,12 +67,17 @@ expect() { # pass|refuse, case name, expected message if it matters
 }
 
 run workflow_dispatch $sha > "$work/runs.json"; jobs success success > "$work/jobs.json"
+assets="$work/good.tar $work/good.tar.sha256"
 expect pass 'all passed'
-asset=$work/stale.tar; expect refuse 'stale archive' 'was not built from'
-asset=$work/unmarked.tar; expect refuse 'archive without BUILD.txt' 'was not built from'
-asset=$work/good.tar.sha256
-first=$work/good.tar.sha256; expect refuse 'no archive' 'at least one .tar'
-first=$work/good.tar
+assets="$work/good.tar"
+expect pass 'sidecar next to the archive'
+assets="$work/good.tar $work/good.tar.sha256 $work/stale.tar $work/stale.tar.sha256"
+expect refuse 'stale archive' 'was not built from'
+assets="$work/good.tar $work/good.tar.sha256 $work/unmarked.tar $work/unmarked.tar.sha256"
+expect refuse 'archive without BUILD.txt' 'was not built from'
+assets="$work/good.tar.sha256"
+expect refuse 'no archive' 'at least one .tar'
+assets="$work/good.tar $work/good.tar.sha256"
 echo 0 > "$work/pr-runs"; expect refuse 'no pull request run' 'No pull request run'
 echo 1 > "$work/pr-runs"
 tag=v0.0.1; expect refuse 'tag differs from VERSION' 'does not match VERSION'
@@ -72,4 +92,35 @@ jobs success success > "$work/jobs.json"
 run pull_request $sha > "$work/runs.json"; expect refuse 'pull request run'
 run schedule ffffffffffffffffffffffffffffffffffffffff > "$work/runs.json"; expect refuse 'other commit'
 echo '{"workflow_runs":[]}' > "$work/runs.json"; expect refuse 'no runs'
-echo 'platform gate: 14 cases passed'
+run workflow_dispatch $sha > "$work/runs.json"
+
+archive missing.tar $sha
+assets="$work/missing.tar"
+expect refuse 'missing sidecar' 'has no .sha256 sidecar'
+
+archive empty.tar $sha
+: > "$work/empty.tar.sha256"
+assets="$work/empty.tar $work/empty.tar.sha256"
+expect refuse 'empty sidecar' 'is empty'
+
+archive unparseable.tar $sha
+printf 'not-a-digest  %s\n' "$(basename "$work/unparseable.tar")" > "$work/unparseable.tar.sha256"
+assets="$work/unparseable.tar $work/unparseable.tar.sha256"
+expect refuse 'unparseable sidecar' 'is not a sha256 sidecar'
+
+archive mismatch.tar $sha
+printf '%064d  %s\n' 0 "$(basename "$work/mismatch.tar")" > "$work/mismatch.tar.sha256"
+assets="$work/mismatch.tar $work/mismatch.tar.sha256"
+expect refuse 'digest mismatch' 'does not match'
+
+archive wrongname.tar $sha
+printf '%s  %s\n' "$(hash_file "$work/wrongname.tar")" 'another.tar' > "$work/wrongname.tar.sha256"
+assets="$work/wrongname.tar $work/wrongname.tar.sha256"
+expect refuse 'wrong name' 'does not name'
+
+archive length.tar $sha
+printf '%s0  %s\n' "$(hash_file "$work/length.tar")" "$(basename "$work/length.tar")" > "$work/length.tar.sha256"
+assets="$work/length.tar $work/length.tar.sha256"
+expect refuse '65-digit digest' 'is not a sha256 sidecar'
+
+echo 'platform gate: 21 cases passed'

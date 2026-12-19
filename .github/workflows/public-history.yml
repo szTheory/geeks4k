@@ -20,6 +20,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: tools/check-public-tree.sh --history HEAD
+      - name: Install xmllint
+        run: sudo apt-get update && sudo apt-get install -y libxml2-utils
       - name: Build and run cartridge diagnostics
         if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
         run: tools/check.sh

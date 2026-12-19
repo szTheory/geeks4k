@@ -39,6 +39,18 @@ void crtc_write(fixture *code, uint8_t reg, uint8_t value)
     append(code, instructions, sizeof(instructions));
 }
 
+/* 64 characters per line and (38 + 1) * (7 + 1) = 312 lines, with HSYNC at
+ * character 46 and VSYNC at line 240. */
+void standard_sync(fixture *code)
+{
+    crtc_write(code, 0, 63);
+    crtc_write(code, 2, 46);
+    crtc_write(code, 3, 0x8e);
+    crtc_write(code, 4, 38);
+    crtc_write(code, 7, 30);
+    crtc_write(code, 9, 7);
+}
+
 void out_byte(fixture *code, uint8_t high_port, uint8_t value)
 {
     const uint8_t instructions[] = {
@@ -168,6 +180,39 @@ uint64_t ay_sample_tick(size_t index)
            GX4000_AUDIO_RATE;
 }
 
+uint64_t ay_interval_first_tick(size_t sample)
+{
+    return sample == 0 ? 1 : ay_sample_tick(sample - 1) + 1;
+}
+
+/* Nearest integer to sum / count, ties to the larger magnitude, from an
+ * unsigned quotient and remainder (deliberately not the core's formula). */
+int32_t ay_round_mean(int64_t sum, uint32_t count)
+{
+    const uint64_t magnitude = sum < 0 ? (uint64_t)(-sum) : (uint64_t)sum;
+    uint32_t mean = (uint32_t)(magnitude / count);
+    const uint32_t remainder = (uint32_t)(magnitude % count);
+    if (2u * remainder >= count)
+        ++mean;
+    return sum < 0 ? -(int32_t)mean : (int32_t)mean;
+}
+
+/* Interval rule: sample k covers the ticks after the previous sample's last
+ * tick up to and including its own last tick, the first sample starting at
+ * tick 1; tick t counts the mix as it stands once tick t's CPU, CRTC, DMA and
+ * PSG clocks have run, which is the state the point-sampled output read at the
+ * end of tick t; a change that takes effect in the first tick of the next
+ * interval therefore lands in the next interval. */
+int16_t ay_oracle_sample(ay_model model, const void *context, size_t sample)
+{
+    const uint64_t first = ay_interval_first_tick(sample);
+    const uint64_t last = ay_sample_tick(sample);
+    int64_t sum = 0;
+    for (uint64_t tick = first; tick <= last; ++tick)
+        sum += model(context, tick);
+    return (int16_t)ay_round_mean(sum, (uint32_t)(last - first + 1));
+}
+
 fixture read_fixture(const char *path)
 {
     fixture image = {0};
@@ -183,6 +228,7 @@ fixture read_fixture(const char *path)
 void expect_pixel(const gx4000_frame *frame, unsigned x, unsigned y,
                   uint8_t r, uint8_t g, uint8_t b)
 {
+    CHECK(x < frame->width && y < frame->height);
     const uint8_t *rgb = frame->rgb + y * frame->stride + x * 3;
     if (rgb[0] != r || rgb[1] != g || rgb[2] != b) {
         fprintf(stderr, "pixel (%u,%u) got %02x%02x%02x, expected %02x%02x%02x\n",

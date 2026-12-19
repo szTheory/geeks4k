@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<systemList>
+    <system>
+        <name>gx4000</name>
+        <fullname>Amstrad GX4000</fullname>
+        <path>%ROMPATH%/gx4000</path>
+        <extension>.cpr .CPR</extension>
+        <command label="geeks4k">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/geeks4k_libretro.so %ROM%</command>
+        <platform>gx4000</platform>
+        <theme>gx4000</theme>
+    </system>
+</systemList>

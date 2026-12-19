@@ -31,11 +31,24 @@ check named `required`. The `Platforms` workflow builds and tests on Linux, macO
 and Windows weekly when `main` has changed, and on request. The libretro tests need
 a POSIX host, so Windows runs the machine tests and builds the core.
 
-Publish with `tools/publish-release.sh <tag> <notes file> <asset>...`. It
-refuses unless the Linux, macOS and Windows
-jobs passed for the tagged commit, a pull request run of `Public history` passed
-for it, at least one `.tar` asset is given, the tag is `v`
-followed by that commit's `VERSION`, and each `.tar` asset names that commit in
-its `BUILD.txt`. Start the platform
-run first with `gh workflow run platforms.yml --ref <branch>`, on the release
-branch at the commit that will be tagged.
+The local and release checks also need `xmllint` (the `libxml2-utils` package on
+Debian/Ubuntu; macOS includes it) because `tools/check-consistency.sh` validates
+the ES-DE snippet before the build. Install it in any container or image that
+runs `tools/check.sh`.
+
+Publish with `tools/publish-release.sh <tag> <notes file> <asset>...`. The order
+is fixed. Push the release branch and open a pull request to `main`. Run the
+platforms workflow on the release branch at the commit that will be tagged with
+`gh workflow run platforms.yml --ref <branch>`, and wait for the pull request's
+`Public history` run and the Platforms run to pass. Then tag the pull request's
+head commit with `git tag v<version> <pr-head-sha>` and publish. Tag the pull
+request's head, not a merge commit: the publish gate looks for a `pull_request`
+run at the tagged commit, and a merge commit has no such run.
+
+The gate refuses unless the Linux, macOS and Windows jobs passed for the tagged
+commit, a pull request run of `Public history` passed for it, at least one
+`.tar` asset is given, the tag is `v` followed by that commit's `VERSION`, each
+`.tar` asset names that commit in its `BUILD.txt`, and each `.tar` asset has a
+.sha256 sidecar that names that archive and matches its digest. Pass the sidecar
+as an asset or leave it next to the archive; the gate accepts either and
+uploads it with the release.

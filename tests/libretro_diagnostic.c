@@ -24,9 +24,12 @@
         }                                                                    \
     } while (0)
 
+/* Standard sync (R2=46, R7=30, 312 lines) gives canvas = screen + (64, 39),
+ * from x = 16 x (c + 50 - 46) for CRTC column c below 46 and
+ * y = L - 240 + 312 - 33 for CRTC line L. */
 enum {
-    WIDTH = 640,
-    HEIGHT = 200,
+    WIDTH = 768,
+    HEIGHT = 272,
     MAX_FIXTURE = 32768,
     TIMING_RUNS = 56,
     TIMING_IDLE_RUNS = 8,
@@ -40,8 +43,9 @@ enum {
     AY_RUN_TICKS = 79872,
     AY_RUN_CAPACITY = 959,
     SCROLL_STAGE = 0x3000,
-    SCROLL_RUNS = 60,
-    SPLIT_RUNS = 14
+    SCROLL_RUNS = 76,
+    SPLIT_RUNS = 14,
+    PICTURE_RUNS = 8
 };
 
 static uint64_t monotonic_ns(void)
@@ -230,11 +234,13 @@ static bool symbol_frame_number(void *module, diagnostic_frame_number *observe)
     return true;
 }
 
+/* Timing markers: the guest frame is 320 lines, so screen row 0 is canvas row
+ * L - 240 + 320 - 33 = 47, and x moves by 64. */
 static unsigned marker_progress(void)
 {
     unsigned value = 0;
     for (unsigned bit = 0; bit < 6; ++bit) {
-        if (host.pixels[16 * bit] == UINT32_C(0xff0000))
+        if (host.pixels[47 * WIDTH + 64 + 16 * bit] == UINT32_C(0xff0000))
             value |= 1u << bit;
     }
     return value;
@@ -242,14 +248,14 @@ static unsigned marker_progress(void)
 
 static unsigned marker_fire1(void)
 {
-    return host.pixels[96] == UINT32_C(0xff0000) ? 1u : 0u;
+    return host.pixels[47 * WIDTH + 160] == UINT32_C(0xff0000) ? 1u : 0u;
 }
 
 static unsigned marker_signature(void)
 {
     unsigned value = 0;
     for (unsigned bit = 0; bit < 8; ++bit) {
-        if (host.pixels[160 + 16 * bit] == UINT32_C(0xff0000))
+        if (host.pixels[47 * WIDTH + 224 + 16 * bit] == UINT32_C(0xff0000))
             value |= 1u << bit;
     }
     return value;
@@ -261,7 +267,7 @@ static bool marker_signature_is_eight_scanlines(void)
     for (unsigned y = 1; y < 8; ++y) {
         unsigned row = 0;
         for (unsigned bit = 0; bit < 8; ++bit) {
-            if (host.pixels[y * WIDTH + 160 + 16 * bit] == UINT32_C(0xff0000))
+            if (host.pixels[(47 + y) * WIDTH + 224 + 16 * bit] == UINT32_C(0xff0000))
                 row |= 1u << bit;
         }
         if (row != expected)
@@ -398,7 +404,15 @@ static void timing_run(const retro_core *core, diagnostic_frame_number observe,
                                          TIMING_HOST_LINES / TIMING_GUEST_LINES;
     CHECK(TIMING_EXPECTED_HOLD_RUNS * TIMING_HOST_LINES % TIMING_GUEST_LINES == 0);
     CHECK(expected_increments == 39 && frame_at_48 - frame_at_8 == 39);
-    CHECK(progress_at_48 == expected_increments - 2 && fire_at_48 == 1);
+    /* In scan lines from reset: a run is 312 lines, so run 48 ends at line
+     * 48 x 312 = 14976. A CRTC frame is 320 lines and its line 0 starts T0 lines
+     * after reset, T0 being the register setup time, about 2. Guest update k is
+     * made on CRTC line 240 of frame k+7 (the last of the 39 held updates is in
+     * frame 46, line T0 + 14960). The marker row is CRTC line 0, so update k is
+     * first drawn in frame k+8. That picture is presented at its third VSYNC
+     * line, line T0 + 320 x (k+8) + 242: the latest at or before 14976 is
+     * k = 38, for any T0 from 0 to 14. So the lag is 39 - 38 = 1. */
+    CHECK(progress_at_48 == expected_increments - 1 && fire_at_48 == 1);
     CHECK(total_video == TIMING_RUNS && repeated_nonzero == 1);
     CHECK(held_progress_increased > 0 && held_fire_visible > 0);
     CHECK(observe(&frame) && frame >= frame_at_48);
@@ -406,14 +420,15 @@ static void timing_run(const retro_core *core, diagnostic_frame_number observe,
     CHECK(marker_signature() == 0x6d && marker_signature_is_eight_scanlines());
     printf("CHECKPOINT run=8 frame_id=%" PRIu64 " progress=0 fire1=0\n", frame_at_8);
     CHECK(end_at_48 > end_at_8);
-    printf("INTERVAL start_run=8 end_run=48 elapsed_ns=%" PRIu64 " run_delta=%u video_delta=%u frame_delta=%u progress_delta=%u expected_counter_delta=%u fire1_start=0 fire1_end=1 render_lag_frames=2\n",
+    printf("INTERVAL start_run=8 end_run=48 elapsed_ns=%" PRIu64 " run_delta=%u video_delta=%u frame_delta=%u progress_delta=%u expected_counter_delta=%u fire1_start=0 fire1_end=1 render_lag_frames=%u\n",
            end_at_48 - end_at_8,
            TIMING_HOLD_LAST - TIMING_IDLE_RUNS,
            TIMING_HOLD_LAST - TIMING_IDLE_RUNS,
-           expected_increments, progress_at_48, expected_increments);
-    printf("CHECKPOINT run=48 frame_id=%" PRIu64 " frame_delta=%u progress=%u expected_increments=%u render_lag_frames=2 fire1=%u repeated_nonzero=%u\n",
+           expected_increments, progress_at_48, expected_increments,
+           expected_increments - progress_at_48);
+    printf("CHECKPOINT run=48 frame_id=%" PRIu64 " frame_delta=%u progress=%u expected_increments=%u render_lag_frames=%u fire1=%u repeated_nonzero=%u\n",
            frame_at_48, expected_increments, progress_at_48, expected_increments,
-           fire_at_48, repeated_nonzero);
+           expected_increments - progress_at_48, fire_at_48, repeated_nonzero);
     printf("FINAL run=%u frame_id=%" PRIu64 " progress=%u fire1=%u presentation=unavailable\n",
            TIMING_RUNS, frame, marker_progress(), marker_fire1());
     core->unload_game();
@@ -438,23 +453,23 @@ static void boot_test(const retro_core *core, const char *path)
     CHECK(load_file(core, path));
     CHECK(host.descriptors_set);
     CHECK(run(core, 1) == 958);
-    CHECK(host.pixels[0] == 0 && host.pixels[1] == 0);
+    CHECK(host.pixels[39 * WIDTH + 64] == 0 && host.pixels[39 * WIDTH + 65] == 0);
     CHECK(run(core, 3) + 958 == (size_t)(4ULL * 79872 * 48000 / 4000000));
-    CHECK(host.pixels[0] == UINT32_C(0xff0000) && host.pixels[1] == 0);
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000) && host.pixels[39 * WIDTH + 65] == 0);
     CHECK(host.changes >= 69 && host.changes <= 80);
     CHECK(!core->load_game(&malformed));
     run(core, 1);
-    CHECK(host.pixels[0] == UINT32_C(0xff0000));
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000));
     host.accept_format = false;
     CHECK(!load_file(core, path));
     run(core, 1);
-    CHECK(host.pixels[0] == UINT32_C(0xff0000));
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000));
     host.accept_format = true;
 
     core->reset();
-    CHECK(run(core, 1) == 958 && host.pixels[0] == 0);
+    CHECK(run(core, 1) == 958 && host.pixels[39 * WIDTH + 64] == 0);
     run(core, 2);
-    CHECK(host.pixels[0] == UINT32_C(0xff0000));
+    CHECK(host.pixels[39 * WIDTH + 64] == UINT32_C(0xff0000));
     core->unload_game();
     expect_idle(core);
     core->unload_game();
@@ -480,23 +495,23 @@ static void test_controls(const retro_core *core, const char *path)
     const uint32_t red = UINT32_C(0xff0000);
     CHECK(load_file(core, path));
     run(core, 3);
-    CHECK(host.pixels[12 * WIDTH + 24] == green);
-    CHECK(host.pixels[12 * WIDTH + 40] != green);
+    CHECK(host.pixels[51 * WIDTH + 88] == green);
+    CHECK(host.pixels[51 * WIDTH + 104] != green);
     host.buttons[0] = UINT32_C(1) << RETRO_DEVICE_ID_JOYPAD_LEFT;
     run(core, 2);
-    CHECK(host.pixels[12 * WIDTH + 24] == UINT32_C(0x0000ff));
-    CHECK(host.pixels[12 * WIDTH + 40] == green);
+    CHECK(host.pixels[51 * WIDTH + 88] == UINT32_C(0x0000ff));
+    CHECK(host.pixels[51 * WIDTH + 104] == green);
     for (size_t which = 0; which < sizeof(marker_port) / sizeof(*marker_port); ++which) {
         host.buttons[0] = host.buttons[1] = 0;
         host.buttons[marker_port[which]] = UINT32_C(1) << marker_id[which];
         run(core, 2);
         for (size_t marker = 0; marker < sizeof(marker_port) / sizeof(*marker_port); ++marker)
-            CHECK(host.pixels[16 * WIDTH + 80 + 16 * marker] == (which == marker ? green : red));
+            CHECK(host.pixels[55 * WIDTH + 144 + 16 * marker] == (which == marker ? green : red));
     }
     core->set_controller_port_device(0, RETRO_DEVICE_NONE);
     run(core, 2);
     CHECK(host.queried[0] == 0 && host.queried[1] != 0);
-    CHECK(host.pixels[16 * WIDTH + 144] == red);
+    CHECK(host.pixels[55 * WIDTH + 208] == red);
     core->deinit();
     expect_idle(core);
     core->init();
@@ -617,7 +632,8 @@ static void test_scroll(const retro_core *core, const char *path)
             continue;
         for (size_t i = 0; i < count; ++i) {
             if (literals[i].stage == stage) {
-                expect_host_pixel(stage, literals[i].x, literals[i].y, literals[i].rgb);
+                /* The table is in screen coordinates; canvas = screen + (64, 39). */
+                expect_host_pixel(stage, literals[i].x + 64, literals[i].y + 39, literals[i].rgb);
                 checked[i] = true;
             }
         }
@@ -630,10 +646,10 @@ static void test_scroll(const retro_core *core, const char *path)
     }
     core->reset(); /* The last stage left the register set. */
     run(core, 3);
-    expect_host_pixel(0, 32, 0, R);
-    expect_host_pixel(0, 0, 24, R);
-    expect_host_pixel(0, 15, 24, R);
-    expect_host_pixel(0, 8, 100, G);
+    expect_host_pixel(0, 96, 39, R);
+    expect_host_pixel(0, 64, 63, R);
+    expect_host_pixel(0, 79, 63, R);
+    expect_host_pixel(0, 72, 139, G);
     core->unload_game();
     gx4000_destroy(native);
     test_screen_split(core, path, SCROLL_RUNS);
@@ -655,7 +671,7 @@ static void test_dma_irq(const retro_core *core, const char *path)
     for (unsigned i = 0; i < DMA_IRQ_LOG_ENTRIES; ++i)
         for (unsigned column = 0; column < 2; ++column)
             for (unsigned bit = 0; bit < 8; ++bit)
-                expect_host_pixel(i, 16 * column + bit, 8 * i,
+                expect_host_pixel(i, 64 + 16 * column + bit, 39 + 8 * i,
                                   (dma_irq_log[i][column] & (0x80 >> bit)) != 0 ? 0xff0000 : 0);
     core->unload_game();
     gx4000_destroy(native);
@@ -670,6 +686,7 @@ int main(int argc, char **argv)
     const bool is_dma_list = argc == 4 && strcmp(argv[1], "--dma-list") == 0;
     const bool is_dma_channels = argc == 4 && strcmp(argv[1], "--dma-channels") == 0;
     const bool is_split = argc == 4 && strcmp(argv[1], "--split") == 0;
+    const bool is_picture = argc == 4 && strcmp(argv[1], "--picture") == 0;
     const bool is_scroll = argc == 4 && strcmp(argv[1], "--scroll") == 0;
     const bool is_dma_irq = argc == 4 && strcmp(argv[1], "--dma-irq") == 0;
     CHECK(is_timing || argc == 4);
@@ -677,7 +694,7 @@ int main(int argc, char **argv)
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
     if (is_ay || is_dma || is_dma_list || is_dma_channels || is_split || is_scroll ||
-        is_dma_irq)
+        is_dma_irq || is_picture)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -730,6 +747,8 @@ int main(int argc, char **argv)
     struct retro_system_av_info av;
     core.get_system_av_info(&av);
     CHECK(av.geometry.base_width == WIDTH && av.geometry.base_height == HEIGHT);
+    CHECK(av.geometry.max_width == WIDTH && av.geometry.max_height == HEIGHT);
+    CHECK(av.geometry.aspect_ratio == 177.0f / 136.0f);
     CHECK(av.timing.fps == 4000000.0 / 79872 && av.timing.sample_rate == 48000.0);
     host.accept_format = true;
     core.set_environment(environment);
@@ -750,6 +769,10 @@ int main(int argc, char **argv)
         test_screen_split(&core, argv[3], SPLIT_RUNS);
         core.deinit();
         puts("authored ASIC screen split frames match native output through libretro");
+    } else if (is_picture) {
+        test_screen_split(&core, argv[3], PICTURE_RUNS);
+        core.deinit();
+        puts("authored picture frames match native output through libretro");
     } else if (is_dma_irq) {
         test_dma_irq(&core, argv[3]);
         core.deinit();

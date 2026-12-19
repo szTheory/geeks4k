@@ -63,22 +63,39 @@ else
     fi
 fi
 
+# --- Section: version-statement helpers --------------------------------------
+# norm FILE: the file's text on one line with blanks squeezed, so wrapping
+# never hides or invents a match.
+norm() {
+    tr '\n' ' ' <"$1" 2>/dev/null | tr -s ' '
+}
+
+# version_token_re: one word carrying the version, any suffix and the trailing
+# delimiter, so a suffixed statement cannot pass as the version statement.
+version_token_re='[^ ]+'
+
+# version_statement FILE PATTERN EXPECTED MISSING_MESSAGE DISAGREE_MESSAGE:
+# every occurrence of PATTERN in FILE must equal EXPECTED exactly.
+version_statement() {
+    vs_found=$(norm "$1" | grep -Eo -- "$2" || true)
+    if [ -z "$vs_found" ]; then
+        fail "$4"
+    elif printf '%s\n' "$vs_found" | grep -vFx -- "$3" | grep -q .; then
+        fail "$5"
+    fi
+}
+
 # --- Section: guide version statements ---------------------------------------
 if [ -n "$version" ]; then
-    version_re=$(printf '%s\n' "$version" | sed 's/\./\\./g')
     guide=docs/playtest.md
-    for shape in 'geeks4k version [0-9]' '`geeks4k \([0-9]'; do
-        all=$(ere_count "$guide" "$shape")
-        good=$(grep -E -- "$shape" "$guide" 2>/dev/null |
-            grep -Ec -- "$version_re" || true)
-        num "guide statements" "$all" || continue
-        num "guide matching statements" "$good" || continue
-        if [ "$all" -lt 1 ]; then
-            fail "guide has no statement shaped like: $shape"
-        elif [ "$all" -ne "$good" ]; then
-            fail "guide statement disagrees with VERSION ($version): $shape"
-        fi
-    done
+    version_statement "$guide" "This bundle is geeks4k version $version_token_re," \
+        "This bundle is geeks4k version $version," \
+        "guide has no statement: This bundle is geeks4k version $version," \
+        "guide statement disagrees with VERSION ($version): geeks4k version"
+    version_statement "$guide" "\`geeks4k \($version_token_re\)\`" \
+        "\`geeks4k ($version)\`" \
+        "guide has no statement: \`geeks4k ($version)\`" \
+        "guide statement disagrees with VERSION ($version): geeks4k core label"
 fi
 
 # --- Section: source use sites and CMake wiring ------------------------------
@@ -126,13 +143,32 @@ for line in '.library_name = "geeks4k",' '.valid_extensions = "cpr",'; do
     want "src/libretro.c line: $line" "$(exact_count src/libretro.c "$line")" 1
 done
 
-# --- Section: shared helpers for the sections below --------------------------
-# norm FILE: the file's text on one line with blanks squeezed, so wrapping
-# never hides or invents a match.
-norm() {
-    tr '\n' ' ' <"$1" 2>/dev/null | tr -s ' '
-}
+# --- Section: ES-DE custom-system snippet ------------------------------------
+# The snippet replaces the bundled gx4000 system, so ES-DE skips the bundled
+# entry and every mandatory element must be present. xmllint proves only that
+# the XML is well-formed; the pins below are what refuse an entry ES-DE would
+# skip for a missing mandatory tag.
+snippet=docs/es-de/es_systems.xml
+if ! command -v xmllint >/dev/null 2>&1; then
+    fail 'xmllint is missing; install libxml2-utils on Debian/Ubuntu (macOS includes it)'
+elif ! xmllint --noout --nonet "$snippet" 2>/dev/null; then
+    fail "$snippet is not well-formed XML"
+fi
+want 'snippet name' "$(exact_count "$snippet" '<name>gx4000</name>')" 1
+want 'snippet fullname' "$(exact_count "$snippet" '<fullname>Amstrad GX4000</fullname>')" 1
+want 'snippet path' "$(exact_count "$snippet" '<path>%ROMPATH%/gx4000</path>')" 1
+want 'snippet extension' "$(exact_count "$snippet" '<extension>.cpr .CPR</extension>')" 1
+want 'snippet command' "$(exact_count "$snippet" '<command label="geeks4k">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/geeks4k_libretro.so %ROM%</command>')" 1
+want 'snippet platform' "$(exact_count "$snippet" '<platform>gx4000</platform>')" 1
+want 'snippet theme' "$(exact_count "$snippet" '<theme>gx4000</theme>')" 1
+want 'snippet core' "$(ere_count "$snippet" 'geeks4k_libretro\.so')" 1
+# Override only the bundled gx4000 system; a second system must be refused.
+# A structural count also sees a second system written on one line.
+want 'snippet systems' \
+    "$(xmllint --xpath 'count(/systemList/system)' "$snippet" 2>/dev/null)" 1
+want 'snippet system list close' "$(exact_count "$snippet" '</systemList>')" 1
 
+# --- Section: shared helpers for the sections below --------------------------
 # has_token FILE NAME: NAME as a whole token in the non-comment lines of FILE.
 # The delimiter class includes the hyphen and the dot, so a short name inside
 # a longer one does not count.
@@ -235,7 +271,37 @@ fi
 
 # --- Section: documents and unmeasured claims --------------------------------
 notes=docs/release-notes.md
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators'
+
+# --- Section: ES-DE guide ----------------------------------------------------
+# The guide is the only install instruction for the ES-DE route.
+if [ -f "$guide" ]; then
+    norm "$guide" | grep -qF -- '~/.var/app/org.libretro.RetroArch/config/retroarch/cores' ||
+        fail 'guide does not name the Flatpak core path'
+    norm "$guide" | grep -qF -- '~/ES-DE/custom_systems/es_systems.xml' ||
+        fail 'guide does not say where to save the file: ~/ES-DE/custom_systems/es_systems.xml'
+    norm "$guide" | grep -qF -- 'defaults to Caprice32' ||
+        fail 'guide does not say the bundled gx4000 system defaults to Caprice32'
+    norm "$guide" | grep -qF -- '/app/share/libretro/info' ||
+        fail 'guide does not name the core info path'
+    norm "$guide" | grep -qF -- 'started again' ||
+        fail 'guide does not say ES-DE must be started again'
+    for line in '<name>gx4000</name>' '<extension>.cpr .CPR</extension>' \
+        '<command label="geeks4k">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/geeks4k_libretro.so %ROM%</command>'; do
+        want "guide inline XML line: $line" "$(exact_count "$guide" "$line")" 1
+    done
+    # The fenced block is the copy a player saves, so it must be the same file
+    # as the validated snippet, not just carry the same key lines.
+    awk '/^```xml$/{on=1;next} /^```$/{on=0} on' "$guide" \
+        >"$tmp/guide-es_systems.xml"
+    if command -v xmllint >/dev/null 2>&1 &&
+        ! xmllint --noout --nonet "$tmp/guide-es_systems.xml" 2>/dev/null; then
+        fail 'guide inline XML is not well-formed'
+    elif ! cmp -s "$tmp/guide-es_systems.xml" "$snippet"; then
+        fail 'guide inline XML differs from docs/es-de/es_systems.xml'
+    fi
+fi
+
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -262,16 +328,26 @@ for f in "$guide" "$notes"; do
     norm "$f" | grep -qF 'None of the following soft scroll behaviour was measured' ||
         fail "$f does not say the soft scroll behaviour is unmeasured"
 done
-for sentence in 'None of this DMA interrupt behaviour was measured' 'None of this was measured'; do
+for sentence in 'None of this DMA interrupt behaviour was measured' 'None of this was measured' \
+    'placement was not measured on hardware'; do
     norm README.md | grep -qF -- "$sentence" || fail "README.md does not say: $sentence"
 done
 if [ -f "$notes" ] && [ -n "$version" ]; then
-    found=$(norm "$notes" | grep -Eo 'This is geeks4k version [0-9]+\.[0-9]+\.[0-9]+' || true)
-    if [ -z "$found" ]; then
-        fail "$notes has no statement: This is geeks4k version $version"
-    elif printf '%s\n' "$found" | grep -vFx -- "This is geeks4k version $version" | grep -q .; then
-        fail "$notes version statement disagrees with VERSION ($version)"
-    fi
+    version_statement "$notes" "This is geeks4k version $version_token_re\." \
+        "This is geeks4k version $version." \
+        "$notes has no statement: This is geeks4k version $version." \
+        "$notes version statement disagrees with VERSION ($version)"
+fi
+# The per-release Deck sentence names the files being handed over, so a stale
+# or suffixed version there is a missed bump even though it is prose.
+if [ -n "$version" ]; then
+    for f in "$guide" "$notes"; do
+        [ -f "$f" ] || continue
+        version_statement "$f" "These $version_token_re files have not been run on a Steam Deck" \
+            "These $version files have not been run on a Steam Deck" \
+            "$f has no statement: These $version files have not been run on a Steam Deck" \
+            "$f Deck statement disagrees with VERSION ($version)"
+    done
 fi
 # section FILE HEADING: the text under that heading, up to the next one.
 section() {
@@ -279,8 +355,9 @@ section() {
         tr '\n' ' ' | tr -s ' '
 }
 
-# What this release adds. Replace these names when the next release is prepared.
-for name in 6C0Fh geeks4k_libretro.info; do
+# What this release adds: a name is added for each change of a release, and
+# older names stay while their statements stay true.
+for name in 768x272 177:136 'high tones are quieter'; do
     section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
         fail "$guide change list lacks: $name"
     section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||
@@ -300,13 +377,45 @@ for f in "$guide" "$notes" README.md; do
     fi
 done
 
+# --- Section: measured wording and the publish order -------------------------
+# The measured facts and the publish order are the public record, so the cheap
+# gate pins them. The retired audibility wording must not return.
+for f in "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    for phrase in 'Plus/GX4000 level' 'half-bright colours are darker' \
+        'value 6 of 15' 'no GX4000 hardware was measured'; do
+        norm "$f" | grep -qF -- "$phrase" ||
+            fail "$f lacks the colour phrase: $phrase"
+    done
+    norm "$f" | grep -qF -- 'power above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total power' ||
+        fail "$f lacks the measured high-band sentence"
+done
+workflow=docs/maintainer-workflow.md
+for phrase in 'tag the pull request' 'gh workflow run platforms.yml --ref' '.sha256 sidecar'; do
+    norm "$workflow" | grep -qF -- "$phrase" ||
+        fail "$workflow lacks the publish-order phrase: $phrase"
+done
+retired='barely audible|quieter and cleaner'
+for f in "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    if norm "$f" | grep -Eiq -- "$retired"; then
+        fail "$f carries the retired audibility wording"
+    fi
+done
+
 # --- Section: hosted checks --------------------------------------------------
+# Both Linux jobs that run tools/check.sh install xmllint first; the macOS job
+# already has the system copy and the Windows job does not run the check.
 f=.github/workflows/public-history.yml
 for line in '- run: tools/check-public-tree.sh --history HEAD' \
+    'run: sudo apt-get update && sudo apt-get install -y libxml2-utils' \
     'CFLAGS: -fsanitize=address,undefined -fno-sanitize-recover=all -g' \
     'run: tests/platform_gate.sh' 'run: tests/public_tree_gate.sh'; do
     want "$f line: $line" "$(exact_count $f "$line")" 1
 done
+f=.github/workflows/platforms.yml
+want "$f line: xmllint install" \
+    "$(exact_count "$f" 'run: sudo apt-get update && sudo apt-get install -y libxml2-utils')" 1
 
 for f in "$guide" README.md; do
     if [ -f "$f" ] && norm "$f" | grep -qF -- "$stale"; then

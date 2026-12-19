@@ -2,6 +2,7 @@
 #include "diagnostic.h"
 #include "fixture.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,7 +11,7 @@ enum {
     AY_RUNS = 32,
     AY_CAPTURE_TICKS = AY_RUNS * PAL_FRAME_TICKS,
     AY_WRITE_TICKS = 6 * 36,
-    FIRST_FRAME_DEADLINE = 3 * PAL_FRAME_TICKS,
+    FIRST_FRAME_DEADLINE = 4 * PAL_FRAME_TICKS,
     AY_MARKER = 0x9100,
     SCROLL_STAGE = 0x3000,
     SCROLL_LANDED = 0x3001,
@@ -55,6 +56,9 @@ static fixture make_cartridge(uint8_t bank_five, uint8_t pixel_byte)
     crtc_write(&code, 12, 0x30); /* Video at &C000 */
     crtc_write(&code, 1, 40);    /* 640 mode-2 visible dots */
     crtc_write(&code, 6, 25);    /* 200 displayed scanlines */
+    crtc_write(&code, 2, 46);    /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);  /* Sync widths */
+    crtc_write(&code, 7, 30);    /* VSYNC begins at line 240 */
     out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output */
     ay_write(&code, 0, 125);    /* 1 MHz / (16 * 125) = 500 Hz */
     ay_write(&code, 7, 0x3e);   /* Tone A only, noise off, port A input */
@@ -105,6 +109,7 @@ static fixture make_ay_cartridge(void)
     fixture code = {0};
     const uint8_t disable_interrupts = 0xf3;
     append(&code, &disable_interrupts, 1);
+    standard_sync(&code);
     out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output */
 
     ay_write(&code, 7, 0x3f); /* All mixer inputs disabled; fixed volume is zero. */
@@ -363,7 +368,7 @@ static fixture make_scroll_cartridge(void)
     crtc_write(&code, 1, 32);
     crtc_write(&code, 6, 12);
     store_byte(&code, 0x6804, 0xd0); /* Bit 7 and five lines up. */
-    wait_vsync_edges(&code, 2);
+    wait_vsync_edges(&code, 10); /* Time for the picture to settle on the new sync. */
     scroll_show(&code, 11);
 
     crtc_write(&code, 4, 38);
@@ -373,7 +378,7 @@ static fixture make_scroll_cartridge(void)
     crtc_write(&code, 1, 40);
     crtc_write(&code, 6, 25);
     store_byte(&code, 0x6804, 0xb5); /* Still set when the test resets. */
-    wait_vsync_edges(&code, 2);
+    wait_vsync_edges(&code, 10);
     scroll_show(&code, 12);
 
     const uint8_t stop[] = {0xf3, 0x76}; /* DI; HALT */
@@ -506,11 +511,9 @@ static fixture make_asic_cartridge(uint8_t target, bool markers)
     out_byte(&code, 0xf7, 0x82);
     ay_select(&code, 14);
     out_byte(&code, 0xf7, 0x92);
-    const uint8_t wait_vsync[] = {
-        0x01, 0x00, 0xf5, /* PPI port B */
-        0xed, 0x78, 0xe6, 1, 0x28, 0xfa /* IN A,(C); AND 1; JR Z back */
-    };
-    append(&code, wait_vsync, sizeof(wait_vsync));
+    /* An edge, not the level: the pulse under way at reset outlasts the R7
+     * write above, and the first interrupt must come after a picture. */
+    wait_vsync_edges(&code, 1);
     out_byte(&code, 0x7f, 0x92); /* Clear any pending legacy IRQ and reset its divider. */
     store_byte(&code, 0x6800, target);
     const uint8_t enable_irq = 0xfb;
@@ -578,8 +581,10 @@ static fixture make_timing_cartridge(void)
     out_byte(&code, 0x7f, 0x01); out_byte(&code, 0x7f, 0x4c); /* Bright red */
     crtc_write(&code, 0, 63);          /* 64 characters per line */
     crtc_write(&code, 1, 40);          /* 640 visible dots */
-    crtc_write(&code, 2, 40);
-    crtc_write(&code, 3, 0x10);        /* One scanline of VSYNC */
+    crtc_write(&code, 2, 46);          /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);        /* Sync widths */
+    /* 320 lines is deliberate, not standard: the cadence witness needs a guest
+     * frame longer than the 312-line host run. */
     crtc_write(&code, 4, 39);          /* 40 rows */
     crtc_write(&code, 5, 0);           /* No vertical adjustment */
     crtc_write(&code, 6, 25);          /* 200 visible scanlines */
@@ -663,17 +668,40 @@ static fixture make_timing_cartridge(void)
     return wrap_timing_cartridge(&code);
 }
 
+/* Waits for the second frame: the first one may be published before the
+ * picture has a position, so no test reads it. */
 static void first_frame(gx4000 *machine, gx4000_frame *frame)
 {
     CHECK(!gx4000_get_frame(machine, frame));
     uint32_t elapsed = 0;
-    while (!gx4000_get_frame(machine, frame) && elapsed < FIRST_FRAME_DEADLINE) {
+    while ((!gx4000_get_frame(machine, frame) || frame->number < 2) &&
+           elapsed < FIRST_FRAME_DEADLINE) {
         CHECK(gx4000_advance(machine, 4));
         elapsed += 4;
     }
     CHECK(gx4000_get_frame(machine, frame));
-    CHECK(frame->number == 1);
-    CHECK(frame->width == 640 && frame->height == 200 && frame->stride == 1920);
+    CHECK(frame->number == 2);
+    CHECK(frame->width == 768 && frame->height == 272 && frame->stride == 2304);
+}
+
+/* Waits for the acknowledged raster interrupt on the target line, then for the
+ * next frame to be published, which is the one that shows it. */
+static void irq_frame(gx4000 *machine, gx4000_frame *frame, unsigned target)
+{
+    uint32_t elapsed = 0;
+    gx4000_raster_irq irq = gx4000_diagnostic_irq(machine);
+    while (irq.line != target || irq.character != 46 || irq.acknowledged == 0) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+        irq = gx4000_diagnostic_irq(machine);
+    }
+    const uint64_t shown = gx4000_get_frame(machine, frame) ? frame->number : 0;
+    while (!gx4000_get_frame(machine, frame) || frame->number == shown) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
 }
 
 static void same_trace(const gx4000_fetch *left, const gx4000_fetch *right, size_t count)
@@ -689,7 +717,7 @@ static void boot_test(void)
 {
     static const uint8_t red_black[] = {255, 0, 0, 0, 0, 0};
     static const uint8_t black_red[] = {0, 0, 0, 255, 0, 0};
-    static uint8_t frame_copy[640 * 200 * 3];
+    static uint8_t frame_copy[GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT];
     gx4000_fetch trace[GX4000_TRACE_LENGTH], repeat[GX4000_TRACE_LENGTH];
     fixture image = make_cartridge(0xb5, 0x80);
 
@@ -701,7 +729,7 @@ static void boot_test(void)
     CHECK(trace[1].tick == 8 && trace[1].address == 1 && trace[1].opcode == 0x01);
     CHECK(gx4000_diagnostic_ram(machine, READBACK) == 0x51);
     CHECK(gx4000_diagnostic_ram(machine, READBACK + 1) == 0xb5);
-    CHECK(memcmp(frame.rgb, red_black, sizeof(red_black)) == 0);
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, red_black, sizeof(red_black)) == 0);
     memcpy(frame_copy, frame.rgb, sizeof(frame_copy));
     const uint64_t tick = gx4000_diagnostic_ticks(machine);
 
@@ -717,8 +745,8 @@ static void boot_test(void)
     first_frame(machine, &frame);
     CHECK(gx4000_diagnostic_ram(machine, READBACK) == 0x51);
     CHECK(gx4000_diagnostic_ram(machine, READBACK + 1) == 0x27);
-    CHECK(memcmp(frame.rgb, black_red, sizeof(black_red)) == 0);
-    printf("reset fetch %04x=%02x, first frame at tick %llu; banks and RGB verified\n",
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, black_red, sizeof(black_red)) == 0);
+    printf("reset fetch %04x=%02x, frame 2 at tick %llu; banks and RGB verified\n",
            (unsigned)trace[0].address, (unsigned)trace[0].opcode,
            (unsigned long long)tick);
     gx4000_destroy(machine);
@@ -792,9 +820,167 @@ static void refusal_test(void)
     gx4000_destroy(machine);
 }
 
+typedef struct {
+    uint64_t period_tick; /* R0 first reads 125. */
+    uint64_t volume_tick; /* R8 first reads 15. */
+} tone_model;
+
+/* The 500 Hz tone of make_cartridge. Silent until the volume write, then a
+ * square wave whose period write leaves the earlier per-event toggle. */
+static int32_t tone_model_at(const void *context, uint64_t tick)
+{
+    const tone_model *model = context;
+    if (tick < model->volume_tick)
+        return 0;
+    const uint64_t events = tick / 32;
+    bool high;
+    if (tick >= model->period_tick) {
+        const uint64_t before = (model->period_tick - 1) / 32;
+        high = ((before + (events - before) / 125) & 1) != 0;
+    } else {
+        high = (events & 1) != 0;
+    }
+    return high ? 4930 : -4930;
+}
+
+static unsigned ay_full_level(int16_t value)
+{
+    return value == 4930 || value == -4930;
+}
+
+/* ay_round_mean against a brute-force search for the nearest integer. */
+static void ay_round_mean_test(void)
+{
+    const uint32_t counts[] = {83, 84};
+    for (size_t c = 0; c < sizeof(counts) / sizeof(*counts); ++c) {
+        const uint32_t count = counts[c];
+        for (int32_t sum = -(int32_t)(3 * count); sum <= (int32_t)(3 * count); ++sum) {
+            int32_t expected = 0;
+            int64_t best = -1;
+            for (int32_t candidate = -4; candidate <= 4; ++candidate) {
+                int64_t distance = (int64_t)sum - (int64_t)candidate * count;
+                if (distance < 0)
+                    distance = -distance;
+                if (best < 0 || distance < best ||
+                    (distance == best && abs(candidate) > abs(expected))) {
+                    best = distance;
+                    expected = candidate;
+                }
+            }
+            CHECK(ay_round_mean(sum, count) == expected);
+        }
+    }
+}
+
+static uint32_t av_completed_intervals(uint32_t ticks)
+{
+    return (uint32_t)(((uint64_t)ticks * GX4000_AUDIO_RATE) / GX4000_TICK_RATE);
+}
+
+static uint64_t av_interval_last_tick(uint32_t completed)
+{
+    return completed == 0 ? 0 : ay_sample_tick(completed - 1);
+}
+
+static int64_t av_interval_sum(const tone_model *model, uint32_t ticks)
+{
+    const uint64_t last = av_interval_last_tick(av_completed_intervals(ticks));
+    int64_t sum = 0;
+    for (uint64_t tick = last + 1; tick <= ticks; ++tick)
+        sum += tone_model_at(model, tick);
+    return sum;
+}
+
+/* A discarded-audio advance must integrate too: the accessor's tick count is
+ * the ticks since the last completed interval and its sum is the model over
+ * exactly those ticks. */
+static void av_check_interval(gx4000 *machine, const tone_model *model, uint32_t ticks)
+{
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, ticks));
+    int32_t sum = 0;
+    uint32_t count = 0;
+    gx4000_diagnostic_interval(machine, &sum, &count);
+    const uint64_t last = av_interval_last_tick(av_completed_intervals(ticks));
+    CHECK(count == (uint32_t)(ticks - last));
+    CHECK(sum == av_interval_sum(model, ticks));
+}
+
+/* A discarded prefix followed by audio must give exactly the tail of the
+ * unsplit run, offset by the samples the prefix completed. */
+static void av_check_split(gx4000 *machine, uint32_t split,
+                           const int16_t *first, size_t samples, uint32_t ticks)
+{
+    static int16_t tail[2400];
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance(machine, split));
+    size_t written = 0;
+    CHECK(gx4000_advance_audio(machine, ticks - split, tail, samples, &written));
+    const uint32_t completed = av_completed_intervals(split);
+    CHECK(written == samples - completed);
+    CHECK(memcmp(tail, first + completed, written * sizeof(*first)) == 0);
+}
+
+/* A reset zeroes the running sum and the tick count together, so the PCM after
+ * a mid-interval reset equals a fresh machine's. */
+static void av_check_reset(gx4000 *machine, uint32_t split,
+                           const int16_t *first, size_t samples, uint32_t ticks)
+{
+    static int16_t buffer[2400];
+    size_t written = 0;
+    CHECK(gx4000_reset(machine));
+    CHECK(gx4000_advance_audio(machine, split, buffer, samples, &written));
+    int32_t sum = 0;
+    uint32_t count = 0;
+    gx4000_diagnostic_interval(machine, &sum, &count);
+    CHECK(sum != 0 && count != 0);
+    CHECK(gx4000_reset(machine));
+    gx4000_diagnostic_interval(machine, &sum, &count);
+    CHECK(sum == 0 && count == 0);
+    written = 0;
+    CHECK(gx4000_advance_audio(machine, ticks, buffer, samples, &written));
+    CHECK(written == samples && memcmp(buffer, first, samples * sizeof(*first)) == 0);
+}
+
+static void av_interval_test(const fixture *image, const tone_model *model,
+                             const int16_t *first, size_t samples, uint32_t ticks)
+{
+    const uint32_t fixed[] = {1, 83, 84, 85, 167, 168, 169};
+
+    /* Two settled-window intervals whose model changes inside. */
+    size_t change[2] = {0, 0};
+    unsigned found = 0;
+    for (size_t sample = 481; sample <= 1440 && found < 2; ++sample) {
+        if (tone_model_at(model, ay_interval_first_tick(sample)) !=
+            tone_model_at(model, ay_sample_tick(sample)))
+            change[found++] = sample;
+    }
+    CHECK(found == 2);
+    const uint64_t boundary = ay_sample_tick(change[0]);
+    const uint32_t audible[] = {
+        (uint32_t)(boundary - 1), (uint32_t)boundary, (uint32_t)(boundary + 1),
+        (uint32_t)(ay_interval_first_tick(change[0]) + 40),
+        (uint32_t)(ay_interval_first_tick(change[1]) + 40)
+    };
+    CHECK(boundary > 1 && boundary + 1 < ticks);
+
+    gx4000 *machine = boot(image);
+    gx4000_set_pad(machine, GX4000_PAD_LEFT);
+    for (size_t i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
+        av_check_interval(machine, model, fixed[i]);
+    for (size_t i = 0; i < sizeof(audible) / sizeof(*audible); ++i)
+        av_check_interval(machine, model, audible[i]);
+    for (size_t i = 0; i < sizeof(audible) / sizeof(*audible); ++i)
+        av_check_split(machine, audible[i], first, samples, ticks);
+    av_check_reset(machine, audible[3], first, samples, ticks);
+    gx4000_destroy(machine);
+}
+
 static void av_test(void)
 {
     enum { TICKS = 200000, SAMPLES = 2400 };
+    ay_round_mean_test();
+
     const fixture image = make_cartridge(0xb5, 0x80);
     int16_t first[SAMPLES], second[SAMPLES];
     gx4000 *whole = boot(&image), *partitioned = boot(&image);
@@ -831,18 +1017,52 @@ static void av_test(void)
     CHECK(left.number == right.number);
     CHECK(memcmp(left.rgb, right.rgb, left.stride * left.height) == 0);
 
-    /* A 20 ms settled window has 20 sign changes at 500 Hz. */
-    unsigned transitions = 0;
-    for (unsigned i = 481; i <= 1440; ++i) {
-        CHECK(first[i] == -4930 || first[i] == 4930);
-        if ((first[i] < 0) != (first[i - 1] < 0))
-            ++transitions;
+    /* Find when each guest write reaches the AY, as the cartridge test does. */
+    gx4000 *probe = boot(&image);
+    uint64_t period_tick = 0, volume_tick = 0;
+    while (period_tick == 0 || volume_tick == 0) {
+        CHECK(gx4000_advance(probe, 1));
+        CHECK(gx4000_diagnostic_ticks(probe) < TICKS);
+        if (period_tick == 0 && gx4000_diagnostic_ay_register(probe, 0) == 125)
+            period_tick = gx4000_diagnostic_ticks(probe);
+        if (volume_tick == 0 && gx4000_diagnostic_ay_register(probe, 8) == 15)
+            volume_tick = gx4000_diagnostic_ticks(probe);
     }
-    CHECK(transitions == 20);
+    gx4000_destroy(probe);
+
+    /* Every sample, including the interval holding the volume write, is the
+     * integrated model averaged over its ticks. */
+    const tone_model model = {period_tick, volume_tick};
+    for (size_t sample = 0; sample < SAMPLES; ++sample)
+        CHECK(first[sample] == ay_oracle_sample(tone_model_at, &model, sample));
+
+    /* A 20 ms settled window: recompute sign changes and full-level samples
+     * from the oracle and from the core, so averaging is exercised. */
+    unsigned core_changes = 0, oracle_changes = 0;
+    unsigned core_full = 0, oracle_full = 0, between = 0;
+    for (unsigned i = 481; i <= 1440; ++i) {
+        const int16_t expected = ay_oracle_sample(tone_model_at, &model, i);
+        const int16_t previous = ay_oracle_sample(tone_model_at, &model, i - 1);
+        if ((first[i] < 0) != (first[i - 1] < 0))
+            ++core_changes;
+        if ((expected < 0) != (previous < 0))
+            ++oracle_changes;
+        core_full += ay_full_level(first[i]);
+        oracle_full += ay_full_level(expected);
+        if (first[i] != 4930 && first[i] != -4930)
+            ++between;
+    }
+    CHECK(core_changes == oracle_changes);
+    CHECK(core_full == oracle_full);
+    CHECK(core_full >= 900);
+    CHECK(between >= 1);
     gx4000_set_pad(whole, 0);
     CHECK(gx4000_advance(whole, 200));
     CHECK(gx4000_diagnostic_ram(whole, PAD_READBACK) == 0xff);
-    printf("active-low pad and inferred 500 Hz tone verified; %zu partitioned samples agree\n", used);
+    printf("active-low pad and averaged 500 Hz tone verified; %zu partitioned samples agree\n", used);
+    av_interval_test(&image, &model, first, SAMPLES, TICKS);
+    printf("interval state verified at boundaries and 40 ticks inside two changing intervals; "
+           "discard, split and reset agree\n");
     gx4000_destroy(whole);
     gx4000_destroy(partitioned);
 }
@@ -873,57 +1093,156 @@ static uint64_t ay_write_tick(uint64_t marker_tick)
     return marker_tick - 64;
 }
 
-static void ay_check_noise(const int16_t *pcm, const uint64_t marker[AY_MARKER_COUNT])
-{
-    /* Represent the shift register as an output bit sequence. Taps 0 and 3
-     * produce the bit entering the tail of the 17-stage register. */
-    uint8_t bits[1024] = {1};
-    for (size_t i = 17; i < sizeof(bits); ++i)
-        bits[i] = bits[i - 17] ^ bits[i - 14];
+typedef struct {
+    uint64_t r8_full;      /* R8 = 15 */
+    uint64_t r7_noise;     /* R7 = 0x37 */
+    uint64_t r6_two;       /* R6 = 0xe2 */
+    uint64_t r6_zero;      /* R6 = 0xe0 */
+    uint64_t r0_125;       /* R0 = 125 */
+    uint64_t r7_mixed;     /* R7 = 0x36 */
+    uint64_t r8_env;       /* R8 = 16 */
+    uint64_t r13_decay0;   /* R13 = 0 at SLOW_DECAY */
+    uint64_t r12_zero;     /* R12 = 0 at ZERO_DIVIDER */
+    uint64_t r13_saw;      /* R13 = 8 at ZERO_SAW */
+    uint64_t r11_50;       /* R11 = 50 */
+    uint64_t r13_attack;   /* R13 = 0x0d */
+    uint64_t r13_triangle; /* R13 = 0x0e */
+    uint64_t r13_saw2;     /* R13 = 8 at SAW */
+    uint64_t r13_retrig;   /* R13 = 8 at RETRIGGER */
+    uint64_t r13_decay;    /* R13 = 0 at DECAY */
+    uint64_t r9_5;         /* R9 = 5 */
+    uint64_t r7_b;         /* R7 = 0x3d */
+    uint64_t r2_125;       /* R2 = 125 */
+    const uint8_t *noise;  /* Output bit per LFSR shift. */
+    size_t noise_shifts;
+} ay_schedule;
 
-    const uint64_t before_period_two = (ay_write_tick(marker[AY_NOISE_TWO]) - 1) / 32;
-    const uint64_t before_zero = (ay_write_tick(marker[AY_NOISE_ZERO]) - 1) / 32;
-    const uint64_t before_tone_period = (ay_write_tick(marker[AY_MIXED]) - AY_WRITE_TICKS - 1) / 32;
-    const uint64_t tone_mixed_at = ay_write_tick(marker[AY_MIXED]);
-    for (size_t sample = ay_samples_before(marker[AY_NOISE_ONE]);
-         sample < ay_samples_before(marker[AY_SLOW_DIVIDER]); ++sample) {
-        const uint64_t tick = ay_sample_tick(sample);
-        const uint64_t events = tick / 32;
-        uint64_t divider_edges = events;
-        if (events > before_zero)
-            divider_edges -= (before_zero - before_period_two + 1) / 2;
-        else if (events > before_period_two)
-            divider_edges -= (events - before_period_two + 1) / 2;
-        const uint64_t shifts = divider_edges / 2;
-        CHECK(shifts < sizeof(bits));
-        const bool tone_passes = tick < tone_mixed_at ||
-            ((before_tone_period + (events - before_tone_period) / 125) & 1) != 0;
-        CHECK(pcm[sample] == (bits[shifts] && tone_passes ? 4930 : -4930));
-    }
+static uint64_t ay_events(uint64_t tick)
+{
+    return tick / 32;
 }
 
-static void ay_check_envelope(const int16_t *pcm, uint64_t start, uint64_t end,
-                              uint64_t divider_start, unsigned period, unsigned shape)
+static int16_t ay_level(unsigned index)
 {
     static const int16_t levels[] = {
         0, 24, 36, 53, 77, 112, 164, 240,
         350, 510, 745, 1088, 1587, 2316, 3379, 4930
     };
-    const uint64_t origin = (ay_write_tick(divider_start) - 1) / 32;
-    const uint64_t divider = period != 0 ? 2 * period : 1;
-    const uint64_t steps_before = ((ay_write_tick(start) - 1) / 32 - origin) / divider;
-    const size_t first = ay_samples_before(start);
-    const size_t after = ay_samples_before(ay_write_tick(end));
-    CHECK(after > first);
-    for (size_t sample = first; sample < after; ++sample) {
-        const uint64_t steps = (ay_sample_tick(sample) / 32 - origin) / divider;
-        const unsigned value = ay_envelope_level(shape, (unsigned)(steps - steps_before));
-        if (pcm[sample] != levels[value]) {
-            fprintf(stderr, "AY envelope %u at tick %llu: got %d, expected %d\n",
-                    shape, (unsigned long long)ay_sample_tick(sample), pcm[sample], levels[value]);
-            exit(EXIT_FAILURE);
-        }
+    return levels[index];
+}
+
+/* Tone state for a channel whose period becomes `period` at period_tick;
+ * before that write the zero period toggles once per PSG event. */
+static bool ay_tone_high(uint64_t tick, uint64_t period_tick, unsigned period)
+{
+    const uint64_t events = ay_events(tick);
+    const uint64_t before = (period_tick - 1) / 32;
+    if (tick < period_tick)
+        return (events & 1) != 0;
+    return ((before + (events - before) / period) & 1) != 0;
+}
+
+/* Output bit of the 17-stage noise register after the shifts so far. */
+static bool ay_noise_bit(const ay_schedule *schedule, uint64_t tick)
+{
+    const uint64_t before_two = (schedule->r6_two - 1) / 32;
+    const uint64_t before_zero = (schedule->r6_zero - 1) / 32;
+    const uint64_t events = ay_events(tick);
+    uint64_t divider_edges = events;
+    if (events > before_zero)
+        divider_edges -= (before_zero - before_two + 1) / 2;
+    else if (events > before_two)
+        divider_edges -= (events - before_two + 1) / 2;
+    const uint64_t shifts = divider_edges / 2;
+    CHECK(shifts < schedule->noise_shifts);
+    return schedule->noise[shifts] != 0;
+}
+
+/* Per-tick model of the authored AY program, selected by the effective tick
+ * of each guest write (ay_write_tick, less AY_WRITE_TICKS per earlier write of
+ * the same group). Each stretch is named with the register values in effect
+ * there. No core code is called and no core state is read. */
+static int32_t ay_cartridge_at(const void *context, uint64_t tick)
+{
+    const ay_schedule *s = context;
+    if (tick < s->r8_full)
+        return 0; /* Every channel has a zero volume. */
+    if (tick < s->r7_noise)
+        return 4930; /* R7 = 0x3f disables every input; A fixed at 15. */
+    if (tick < s->r7_mixed)
+        return ay_noise_bit(s, tick) ? 4930 : -4930; /* Noise A only. */
+    if (tick < s->r8_env) { /* Tone A AND noise A. */
+        const bool tone = ay_tone_high(tick, s->r0_125, 125);
+        return tone && ay_noise_bit(s, tick) ? 4930 : -4930;
     }
+    if (tick < s->r13_decay0)
+        return 0; /* Envelope volume on A, still held at level 0. */
+    if (tick < s->r12_zero) { /* Shape 0 descending, period 256. */
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - (s->r13_decay0 - 1) / 32) / 512);
+        return ay_level(ay_envelope_level(0, steps));
+    }
+    if (tick < s->r13_saw) {
+        /* Period 0 from the R12 = 0 write: one step per PSG event, from the
+         * level reached under period 256. */
+        const uint64_t origin = (s->r12_zero - 1) / 32;
+        const uint32_t base = (uint32_t)
+            ((origin - (s->r13_decay0 - 1) / 32) / 512);
+        const uint32_t steps = (uint32_t)(base + (ay_events(tick) - origin));
+        return ay_level(ay_envelope_level(0, steps));
+    }
+    if (tick < s->r11_50) { /* Shape 8 saw, period 0. */
+        const uint32_t steps = (uint32_t)
+            (ay_events(tick) - (s->r13_saw - 1) / 32);
+        return ay_level(ay_envelope_level(8, steps));
+    }
+    if (tick < s->r13_attack) {
+        /* Period 50; no step completes before the R13 write, so the saw level
+         * is frozen at the value it held at the R11 write. */
+        const uint32_t frozen = (uint32_t)
+            ((s->r11_50 - 1) / 32 - (s->r13_saw - 1) / 32);
+        return ay_level(ay_envelope_level(8, frozen));
+    }
+    if (tick < s->r13_triangle) { /* Shape 13 attack, period 50. */
+        const uint64_t origin = (s->r11_50 - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_attack - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(13, steps));
+    }
+    if (tick < s->r13_saw2) { /* Shape 14 triangle, period 50. */
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - (s->r13_triangle - 1) / 32) / 100);
+        return ay_level(ay_envelope_level(14, steps));
+    }
+    if (tick < s->r13_retrig) { /* Shape 8 saw, period 50. */
+        const uint64_t origin = (s->r13_triangle - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_saw2 - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(8, steps));
+    }
+    if (tick < s->r13_decay) { /* Shape 8 retriggered, period 50. */
+        const uint64_t origin = (s->r13_triangle - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_retrig - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(8, steps));
+    }
+    if (tick < s->r9_5) { /* Shape 0 descending to hold, period 50. */
+        const uint64_t origin = (s->r13_triangle - 1) / 32;
+        const uint32_t before = (uint32_t)
+            (((s->r13_decay - 1) / 32 - origin) / 100);
+        const uint32_t steps = (uint32_t)
+            ((ay_events(tick) - origin) / 100) - before;
+        return ay_level(ay_envelope_level(0, steps));
+    }
+    if (tick < s->r7_b)
+        return 112; /* B fixed at 5 with its tone disabled. */
+    return ay_tone_high(tick, s->r2_125, 125) ? 112 : -112;
 }
 
 static void ay_marker_ticks(const fixture *image, uint64_t ticks[AY_MARKER_COUNT])
@@ -981,27 +1300,347 @@ static void ay_native_test(const char *path)
 
     uint64_t marker[AY_MARKER_COUNT] = {0};
     ay_marker_ticks(&image, marker);
+    const size_t compared = ay_samples_before(marker[AY_END]);
+
+    /* Effective tick of each write: ay_write_tick for the last write before a
+     * marker, less AY_WRITE_TICKS for each earlier write of the same group. */
+    ay_schedule schedule = {
+        .r8_full = ay_write_tick(marker[AY_NOISE_ONE]) - AY_WRITE_TICKS,
+        .r7_noise = ay_write_tick(marker[AY_NOISE_ONE]),
+        .r6_two = ay_write_tick(marker[AY_NOISE_TWO]),
+        .r6_zero = ay_write_tick(marker[AY_NOISE_ZERO]),
+        .r0_125 = ay_write_tick(marker[AY_MIXED]) - AY_WRITE_TICKS,
+        .r7_mixed = ay_write_tick(marker[AY_MIXED]),
+        .r8_env = ay_write_tick(marker[AY_SLOW_DECAY]) - 2 * AY_WRITE_TICKS,
+        .r13_decay0 = ay_write_tick(marker[AY_SLOW_DECAY]),
+        .r12_zero = ay_write_tick(marker[AY_ZERO_DIVIDER]),
+        .r13_saw = ay_write_tick(marker[AY_ZERO_SAW]),
+        .r11_50 = ay_write_tick(marker[AY_NORMAL_DIVIDER]),
+        .r13_attack = ay_write_tick(marker[AY_ATTACK_HOLD]),
+        .r13_triangle = ay_write_tick(marker[AY_TRIANGLE]),
+        .r13_saw2 = ay_write_tick(marker[AY_SAW]),
+        .r13_retrig = ay_write_tick(marker[AY_RETRIGGER]),
+        .r13_decay = ay_write_tick(marker[AY_DECAY]),
+        .r9_5 = ay_write_tick(marker[AY_FIXED_B]) - AY_WRITE_TICKS,
+        .r7_b = ay_write_tick(marker[AY_FIXED_B]),
+        .r2_125 = ay_write_tick(marker[AY_FIXED_B]) - 3 * AY_WRITE_TICKS,
+    };
+
+    /* The noise output bit per LFSR shift, from the 17-stage recurrence. */
+    static uint8_t noise[1 << 17];
+    noise[0] = 1;
+    {
+        const uint64_t before_two = (schedule.r6_two - 1) / 32;
+        const uint64_t before_zero = (schedule.r6_zero - 1) / 32;
+        const uint64_t events = ay_sample_tick(compared) / 32;
+        uint64_t edges = events;
+        if (events > before_zero)
+            edges -= (before_zero - before_two + 1) / 2;
+        else if (events > before_two)
+            edges -= (events - before_two + 1) / 2;
+        schedule.noise_shifts = (size_t)(edges / 2) + 1;
+    }
+    CHECK(schedule.noise_shifts < sizeof(noise));
+    schedule.noise = noise;
+    for (size_t i = 17; i < schedule.noise_shifts; ++i)
+        noise[i] = noise[i - 17] ^ noise[i - 14];
+
     for (size_t sample = 0; sample < ay_samples_before(marker[AY_SILENCE]); ++sample)
         CHECK(reference[sample] == 0);
-    ay_check_noise(reference, marker);
-    ay_check_envelope(reference, marker[AY_SLOW_DECAY], marker[AY_ZERO_DIVIDER], marker[AY_SLOW_DECAY], 256, 0);
-    ay_check_envelope(reference, marker[AY_ZERO_SAW], marker[AY_NORMAL_DIVIDER], marker[AY_ZERO_SAW], 0, 8);
-    ay_check_envelope(reference, marker[AY_ATTACK_HOLD], marker[AY_TRIANGLE], marker[AY_NORMAL_DIVIDER], 50, 13);
-    ay_check_envelope(reference, marker[AY_TRIANGLE], marker[AY_SAW], marker[AY_TRIANGLE], 50, 14);
-    ay_check_envelope(reference, marker[AY_SAW], marker[AY_RETRIGGER], marker[AY_TRIANGLE], 50, 8);
-    ay_check_envelope(reference, marker[AY_RETRIGGER], marker[AY_DECAY], marker[AY_TRIANGLE], 50, 8);
-    ay_check_envelope(reference, marker[AY_DECAY], marker[AY_FIXED_B] - 3 * AY_WRITE_TICKS, marker[AY_TRIANGLE], 50, 0);
 
-    const size_t fixed_first = ay_samples_before(marker[AY_FIXED_B]);
-    const size_t fixed_after = ay_samples_before(marker[AY_END]);
-    const uint64_t before_fixed_period = (ay_write_tick(marker[AY_FIXED_B]) - 3 * AY_WRITE_TICKS - 1) / 32;
-    for (size_t sample = fixed_first; sample < fixed_after; ++sample) {
-        const uint64_t events = ay_sample_tick(sample) / 32;
-        const bool tone_high = ((before_fixed_period + (events - before_fixed_period) / 125) & 1) != 0;
-        CHECK(reference[sample] == (tone_high ? 112 : -112));
+    /* Every sample, including each interval that holds a guest write, is the
+     * model averaged over its ticks. */
+    for (size_t sample = 0; sample <= compared; ++sample) {
+        const int16_t expected = ay_oracle_sample(ay_cartridge_at, &schedule, sample);
+        if (reference[sample] != expected) {
+            fprintf(stderr, "AY sample %zu at tick %llu: got %d, expected %d\n",
+                    sample, (unsigned long long)ay_sample_tick(sample),
+                    reference[sample], expected);
+            exit(EXIT_FAILURE);
+        }
+    }
+
+    /* Each named region needs a sample whose interval holds a model change. */
+    const struct {
+        const char *name;
+        uint64_t first, last;
+    } regions[] = {
+        {"noise", schedule.r7_noise, schedule.r7_mixed},
+        {"mixed", schedule.r7_mixed, schedule.r8_env},
+        {"shape 0 slow", schedule.r13_decay0, schedule.r12_zero},
+        {"shape 0 fast", schedule.r12_zero, schedule.r13_saw},
+        {"shape 8 saw", schedule.r13_saw, schedule.r11_50},
+        {"shape 13 attack", schedule.r11_50, schedule.r13_triangle},
+        {"shape 14 triangle", schedule.r13_triangle, schedule.r13_saw2},
+        {"shape 8 again", schedule.r13_saw2, schedule.r13_decay},
+        {"fixed B", schedule.r9_5, marker[AY_END]},
+    };
+    for (size_t r = 0; r < sizeof(regions) / sizeof(*regions); ++r) {
+        unsigned changes = 0;
+        for (size_t sample = ay_samples_before(regions[r].first);
+             sample < ay_samples_before(regions[r].last); ++sample) {
+            if (ay_cartridge_at(&schedule, ay_interval_first_tick(sample)) !=
+                ay_cartridge_at(&schedule, ay_sample_tick(sample)))
+                ++changes;
+        }
+        if (changes == 0) {
+            fprintf(stderr, "AY region %s has no averaged interval\n", regions[r].name);
+            exit(EXIT_FAILURE);
+        }
     }
     gx4000_destroy(machine);
-    puts("authored AY noise, envelope timing, restart, and deterministic PCM verified");
+    puts("authored averaged AY noise, envelope, mixer and fixed-B PCM verified");
+}
+
+/* Spectrum evidence for AVG-01. A test-generated tone cartridge (no bundled
+ * entry) is sampled through the core and through a point reading of the same
+ * per-tick model; a plain C DFT then measures the share of power above 12 kHz
+ * and the RMS of each. Thresholds were measured in C first and are pinned
+ * below with the measured figures. */
+enum { SPECTRUM_WINDOW = 2400, SPECTRUM_FRAMES = 5 };
+#define SPECTRUM_TICKS (SPECTRUM_FRAMES * PAL_FRAME_TICKS)
+#define SPECTRUM_SAMPLES \
+    ((size_t)((uint64_t)SPECTRUM_TICKS * GX4000_AUDIO_RATE / GX4000_TICK_RATE))
+#define SPECTRUM_PI 3.14159265358979323846
+
+static fixture make_spectrum_cartridge(uint8_t period, uint8_t volume)
+{
+    fixture code = {0};
+    const uint8_t disable_interrupts = 0xf3, halt = 0x76;
+    append(&code, &disable_interrupts, 1);
+    standard_sync(&code);
+    out_byte(&code, 0xf7, 0x82); /* PPI A output, B input, C output. */
+    ay_write(&code, 7, 0x3e);    /* Tone A only, noise inputs held high. */
+    ay_write(&code, 8, volume);
+    ay_write(&code, 0, period);
+    ay_marker(&code, 1);
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static uint64_t spectrum_marker_tick(const fixture *image)
+{
+    gx4000 *machine = boot(image);
+    while (gx4000_diagnostic_ram(machine, AY_MARKER) != 1) {
+        CHECK(gx4000_diagnostic_ticks(machine) < PAL_FRAME_TICKS);
+        CHECK(gx4000_advance(machine, 1));
+    }
+    const uint64_t tick = gx4000_diagnostic_ticks(machine);
+    gx4000_destroy(machine);
+    return tick;
+}
+
+typedef struct {
+    uint64_t volume_tick; /* The R8 write is in effect from this tick. */
+    uint64_t period_tick; /* The R0 write is in effect from this tick. */
+    uint8_t volume;
+    unsigned period;
+} spectrum_model;
+
+/* The test's own per-tick model: silent before the volume write, then the
+ * square wave at the volume register's level. The phase arithmetic is the
+ * test's, not the core's tone state. */
+static int32_t spectrum_at(const void *context, uint64_t tick)
+{
+    const spectrum_model *model = context;
+    if (tick < model->volume_tick)
+        return 0;
+    const int level = ay_level(model->volume);
+    const uint64_t events = tick / 32;
+    bool high;
+    if (tick < model->period_tick) {
+        high = (events & 1) != 0; /* A zero period toggles on every event. */
+    } else {
+        const uint64_t before = (model->period_tick - 1) / 32;
+        high = ((before + (events - before) / model->period) & 1) != 0;
+    }
+    return high ? level : -level;
+}
+
+/* The final write before the marker is the period write, and the volume write
+ * is one AY write earlier (36 ticks each), as make_ay_cartridge has it. */
+static spectrum_model spectrum_model_for(const fixture *image, uint8_t volume,
+                                         unsigned period, uint64_t *marker_tick)
+{
+    *marker_tick = spectrum_marker_tick(image);
+    const uint64_t period_tick = ay_write_tick(*marker_tick);
+    return (spectrum_model){period_tick - AY_WRITE_TICKS, period_tick, volume, period};
+}
+
+static void spectrum_capture(const fixture *image, int16_t *pcm, size_t *count)
+{
+    gx4000 *machine = boot(image);
+    CHECK(gx4000_advance_audio(machine, SPECTRUM_TICKS, pcm, SPECTRUM_SAMPLES, count));
+    gx4000_destroy(machine);
+}
+
+/* Hann window of 2400 samples, bin spacing 20 Hz, power summed over bins 0 to
+ * 1200 and the power above 12 kHz taken from bins 601 to 1200. The powers are
+ * absolute; the caller normalises both signals to the point reference's total
+ * unit-amplitude power, which is the research table's normalisation. */
+static void spectrum_power(const int16_t *signal, double *high, double *total, double *rms)
+{
+    static double windowed[SPECTRUM_WINDOW];
+    for (size_t j = 0; j < SPECTRUM_WINDOW; ++j) {
+        const double window = 0.5 - 0.5 * cos(2.0 * SPECTRUM_PI * (double)j /
+                                              (double)(SPECTRUM_WINDOW - 1));
+        windowed[j] = (double)signal[j] * window;
+    }
+    *total = 0.0;
+    *high = 0.0;
+    for (unsigned bin = 0; bin <= SPECTRUM_WINDOW / 2; ++bin) {
+        double real = 0.0, imaginary = 0.0;
+        for (size_t j = 0; j < SPECTRUM_WINDOW; ++j) {
+            const double angle = 2.0 * SPECTRUM_PI * (double)bin * (double)j /
+                                 (double)SPECTRUM_WINDOW;
+            real += windowed[j] * cos(angle);
+            imaginary -= windowed[j] * sin(angle);
+        }
+        const double power = real * real + imaginary * imaginary;
+        *total += power;
+        if (bin * 20 > 12000)
+            *high += power;
+    }
+    double sum = 0.0;
+    for (size_t j = 0; j < SPECTRUM_WINDOW; ++j)
+        sum += (double)signal[j] * (double)signal[j];
+    *rms = sqrt(sum / (double)SPECTRUM_WINDOW);
+}
+
+static int64_t spectrum_interval_sum(const spectrum_model *model, size_t sample)
+{
+    const uint64_t first = ay_interval_first_tick(sample);
+    const uint64_t last = ay_sample_tick(sample);
+    int64_t sum = 0;
+    for (uint64_t tick = first; tick <= last; ++tick)
+        sum += spectrum_at(model, tick);
+    return sum;
+}
+
+/* An exact half: twice the magnitude is an odd multiple of the tick count. */
+static bool spectrum_tie(int64_t sum, uint64_t count)
+{
+    const uint64_t magnitude = sum < 0 ? (uint64_t)(-sum) : (uint64_t)sum;
+    return (2 * magnitude) % (2 * count) == count;
+}
+
+static void spectrum_tie_counts(const spectrum_model *model, size_t first_sample,
+                                size_t samples, unsigned *positive, unsigned *negative)
+{
+    *positive = *negative = 0;
+    for (size_t sample = first_sample; sample < first_sample + samples; ++sample) {
+        const int64_t sum = spectrum_interval_sum(model, sample);
+        if (!spectrum_tie(sum, ay_sample_tick(sample) - ay_interval_first_tick(sample) + 1))
+            continue;
+        if (sum > 0)
+            ++*positive;
+        else
+            ++*negative;
+    }
+}
+
+/* Measured 2026-12-18 in C on macOS arm64 before any threshold was pinned.
+ * Method: Hann window of 2400 samples, naive DFT, 20 Hz bins, power in bins 601
+ * to 1200 above 12 kHz, both signals normalised by the point reference's total
+ * power (the research table's unit-amplitude normalisation). Period 1: point
+ * 0.8752, averaged 0.0321, RMS ratio 0.1793 (4930.0 to 883.9). Period 2: point
+ * 0.8773, averaged 0.1536, RMS ratio 0.3920 (4930.0 to 1932.4). The bounds
+ * carry a 10 percent margin below the point share and 25 percent above the
+ * averaged share and RMS ratio. The measured point share exceeds the research
+ * estimates and the period 2 averaged share exceeds the 0.15 estimate, so the
+ * measured values are pinned instead of the estimates. */
+static const double spectrum_point_min[] = {0.787, 0.789};
+static const double spectrum_averaged_max[] = {0.041, 0.193};
+static const double spectrum_rms_ratio_max[] = {0.225, 0.491};
+
+/* Measured 2026-12-18 in C before any threshold was pinned: the following
+ * assertions record the point-sampled and averaged shares and the RMS ratio. */
+static void spectrum_test(void)
+{
+    static int16_t pcm[SPECTRUM_SAMPLES];
+    static int16_t point[SPECTRUM_WINDOW];
+    const unsigned periods[] = {1, 2};
+
+    for (size_t p = 0; p < sizeof(periods) / sizeof(*periods); ++p) {
+        const unsigned period = periods[p];
+        const fixture image = make_spectrum_cartridge((uint8_t)period, 15);
+        uint64_t marker_tick = 0;
+        const spectrum_model model = spectrum_model_for(&image, 15, period, &marker_tick);
+        size_t count = 0;
+        spectrum_capture(&image, pcm, &count);
+        CHECK(count == SPECTRUM_SAMPLES);
+        const size_t start = (size_t)ay_samples_before(marker_tick) + 1000;
+        CHECK(start + SPECTRUM_WINDOW <= count);
+        for (size_t k = 0; k < SPECTRUM_WINDOW; ++k) {
+            const size_t sample = start + k;
+            CHECK(pcm[sample] == ay_oracle_sample(spectrum_at, &model, sample));
+            point[k] = (int16_t)spectrum_at(&model, ay_sample_tick(sample));
+        }
+        double point_high = 0.0, point_total = 0.0, point_rms = 0.0;
+        double averaged_high = 0.0, averaged_total = 0.0, averaged_rms = 0.0;
+        spectrum_power(point, &point_high, &point_total, &point_rms);
+        spectrum_power(pcm + start, &averaged_high, &averaged_total, &averaged_rms);
+        /* Both signals are normalised by the point reference's total, the
+         * research table's unit-amplitude normalisation. */
+        const double point_share = point_high / point_total;
+        const double averaged_share = averaged_high / point_total;
+        const double rms_ratio = averaged_rms / point_rms;
+        CHECK(averaged_total <= point_total);
+        printf("spectrum period %u: point share %.4f rms %.1f, averaged share %.4f rms %.1f, "
+               "rms ratio %.4f\n",
+               period, point_share, point_rms, averaged_share, averaged_rms, rms_ratio);
+        CHECK(point_share > spectrum_point_min[p]);
+        CHECK(averaged_share < spectrum_averaged_max[p]);
+        CHECK(rms_ratio < spectrum_rms_ratio_max[p]);
+        /* The premise of the phase: period 1 must be at least 4x lower. */
+        CHECK(point_share >= 4.0 * averaged_share);
+    }
+
+    /* Rounding ties: volume 3 is level 53 (odd), so an 84-tick interval split
+     * 63/21 has an exact mean of 26.5. Scan periods 3 to 12 over the window and
+     * pin the first period with a tie of each sign. The scan found period 3
+     * first, with 16 positive and 17 negative ties in the 2400-sample window. */
+    unsigned chosen = 0, chosen_positive = 0, chosen_negative = 0;
+    for (unsigned period = 3; period <= 12 && chosen == 0; ++period) {
+        const fixture image = make_spectrum_cartridge((uint8_t)period, 3);
+        uint64_t marker_tick = 0;
+        const spectrum_model model = spectrum_model_for(&image, 3, period, &marker_tick);
+        const size_t start = (size_t)ay_samples_before(marker_tick) + 1000;
+        unsigned positive = 0, negative = 0;
+        spectrum_tie_counts(&model, start, SPECTRUM_WINDOW, &positive, &negative);
+        printf("tie scan period %u: %u positive, %u negative\n", period, positive, negative);
+        if (positive != 0 && negative != 0) {
+            chosen = period;
+            chosen_positive = positive;
+            chosen_negative = negative;
+        }
+    }
+    CHECK(chosen != 0);
+
+    const fixture image = make_spectrum_cartridge((uint8_t)chosen, 3);
+    uint64_t marker_tick = 0;
+    const spectrum_model model = spectrum_model_for(&image, 3, chosen, &marker_tick);
+    size_t count = 0;
+    spectrum_capture(&image, pcm, &count);
+    CHECK(count == SPECTRUM_SAMPLES);
+    const size_t start = (size_t)ay_samples_before(marker_tick) + 1000;
+    CHECK(start + SPECTRUM_WINDOW <= count);
+    unsigned positive = 0, negative = 0;
+    for (size_t k = 0; k < SPECTRUM_WINDOW; ++k) {
+        const size_t sample = start + k;
+        CHECK(pcm[sample] == ay_oracle_sample(spectrum_at, &model, sample));
+        const int64_t sum = spectrum_interval_sum(&model, sample);
+        if (!spectrum_tie(sum, ay_sample_tick(sample) - ay_interval_first_tick(sample) + 1))
+            continue;
+        if (sum > 0)
+            ++positive;
+        else
+            ++negative;
+    }
+    CHECK(positive == chosen_positive && negative == chosen_negative);
+    CHECK(positive >= 1 && negative >= 1);
+    printf("spectrum rounding tie period %u: %u positive, %u negative\n", chosen, positive,
+           negative);
 }
 
 typedef struct {
@@ -1083,9 +1722,7 @@ static fixture make_wait_cartridge(wait_layout *layout)
     layout->row[WAIT_ROWS] = (uint16_t)code.size;
 
     /* Raster interrupts every 52 lines of 64 us. */
-    crtc_write(&code, 0, 63);
-    crtc_write(&code, 2, 46);
-    crtc_write(&code, 3, 0x8e);
+    standard_sync(&code);
     const uint8_t mode[] = {0xed, 0x56}; /* IM 1 */
     append(&code, mode, sizeof(mode));
     out_byte(&code, 0x7f, 0x92); /* Clear the divider and pending IRQ. */
@@ -1271,13 +1908,14 @@ static void expect_irq(gx4000 *machine, const fixture *image,
     const uint64_t line = irq.frame_start + 256u * (target + 1);
     CHECK(write > line && write < line + 40u * 4);
     const unsigned c = (unsigned)((write - line) / 4);
-    expect_pixel(frame, 0, target, 170, 153, 51);
-    expect_pixel(frame, 639, target, 170, 153, 51);
-    expect_pixel(frame, 0, target + 1, 255, 153, 0);
-    expect_pixel(frame, 16 * c - 1, target + 1, 255, 153, 0);
-    expect_pixel(frame, 16 * c, target + 1, 255, 0, 0);
-    expect_pixel(frame, 639, target + 1, 255, 0, 0);
-    expect_pixel(frame, 0, target + 2, 255, 0, 0);
+    /* Canvas = screen + (64, 39): line target is canvas row target + 39. */
+    expect_pixel(frame, 64, target + 39, 170, 153, 51);
+    expect_pixel(frame, 703, target + 39, 170, 153, 51);
+    expect_pixel(frame, 64, target + 40, 255, 153, 0);
+    expect_pixel(frame, 16 * c + 63, target + 40, 255, 153, 0);
+    expect_pixel(frame, 16 * c + 64, target + 40, 255, 0, 0);
+    expect_pixel(frame, 703, target + 40, 255, 0, 0);
+    expect_pixel(frame, 64, target + 41, 255, 0, 0);
     printf("PRI %u: HSYNC at frame offset %llu, CPU ack after %llu ticks, "
            "color from line %u character %u\n",
            target, (unsigned long long)expected_offset,
@@ -1290,17 +1928,17 @@ static void asic_test(void)
     const fixture second = make_asic_cartridge(23, false);
     gx4000 *machine = boot(&first);
     gx4000_frame frame;
-    first_frame(machine, &frame);
+    irq_frame(machine, &frame, 22);
     expect_irq(machine, &first, &frame, 22);
     CHECK(gx4000_diagnostic_ram(machine, LOCKED_RAM) == 0x6a);
     CHECK(gx4000_diagnostic_ram(machine, FRESH_PALETTE) == 0);
     CHECK(gx4000_diagnostic_ram(machine, UNMAPPED_RAM) == 0x6a);
     CHECK(gx4000_diagnostic_ram(machine, REMAPPED_PALETTE) == 0xa3);
-    expect_pixel(&frame, 0, 12, 0, 0, 255);    /* Clipped sprite 2 */
-    expect_pixel(&frame, 24, 12, 0, 255, 0);  /* Sprite 0 over sprite 1 */
-    expect_pixel(&frame, 25, 12, 0, 255, 0);  /* Double-width first texel */
-    expect_pixel(&frame, 26, 12, 170, 153, 51); /* Transparent second texel */
-    expect_pixel(&frame, 24, 13, 170, 153, 51); /* Single-height first row */
+    expect_pixel(&frame, 64, 51, 0, 0, 255);    /* Clipped sprite 2 */
+    expect_pixel(&frame, 88, 51, 0, 255, 0);  /* Sprite 0 over sprite 1 */
+    expect_pixel(&frame, 89, 51, 0, 255, 0);  /* Double-width first texel */
+    expect_pixel(&frame, 90, 51, 170, 153, 51); /* Transparent second texel */
+    expect_pixel(&frame, 88, 52, 170, 153, 51); /* Single-height first row */
 
     expect_switches(machine, 0, 0, false, 0xff, 0xff, 0xff);
     static const uint8_t buttons[] = {
@@ -1316,11 +1954,11 @@ static void asic_test(void)
     expect_switches(machine, GX4000_PAD_LEFT, 0, false, 0xfb, 0xff, 0xff);
     CHECK(gx4000_advance(machine, 2 * PAL_FRAME_TICKS));
     CHECK(gx4000_get_frame(machine, &frame));
-    expect_pixel(&frame, 24, 12, 0, 0, 255); /* Second sprite exposed */
-    expect_pixel(&frame, 40, 12, 0, 255, 0); /* First sprite moved */
+    expect_pixel(&frame, 88, 51, 0, 0, 255); /* Second sprite exposed */
+    expect_pixel(&frame, 104, 51, 0, 255, 0); /* First sprite moved */
 
     CHECK(gx4000_load(machine, second.bytes, second.size) == GX4000_OK);
-    first_frame(machine, &frame);
+    irq_frame(machine, &frame, 23);
     expect_irq(machine, &second, &frame, 23);
     gx4000_destroy(machine);
 }
@@ -1329,9 +1967,13 @@ static void legacy_irq_test(void)
 {
     const fixture image = make_asic_cartridge(0, false);
     gx4000 *machine = boot(&image);
-    gx4000_frame frame;
-    first_frame(machine, &frame);
-    const gx4000_raster_irq before = gx4000_diagnostic_irq(machine);
+    gx4000_raster_irq before = gx4000_diagnostic_irq(machine);
+    for (uint32_t elapsed = 0; before.line != 293 || before.acknowledged == 0; elapsed += 4) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        before = gx4000_diagnostic_irq(machine);
+    }
+    CHECK(gx4000_advance(machine, 256)); /* The handler has counted it. */
     /* VSYNC starts on line 240. Its second falling HSYNC is on line 241.
      * The next 52 falling edges end on line 293, at character 46 + 14. */
     CHECK(before.line == 293 && before.character == 60);
@@ -1339,7 +1981,7 @@ static void legacy_irq_test(void)
     CHECK(before.acknowledged > before.asserted);
     const uint8_t count = gx4000_diagnostic_ram(machine, INTERRUPT_COUNT);
     CHECK(count != 0);
-    CHECK(gx4000_advance(machine, 35u * 256));
+    CHECK(gx4000_advance(machine, 52u * 256));
     const gx4000_raster_irq after = gx4000_diagnostic_irq(machine);
     CHECK(after.line == 33 && after.character == 60);
     CHECK(after.asserted - before.asserted == 52u * 256);
@@ -1353,24 +1995,35 @@ static void split_native_test(const char *path)
     gx4000 *machine = boot(&image);
     gx4000_frame frame;
     CHECK(gx4000_advance(machine, 3 * PAL_FRAME_TICKS));
+    /* Count CRTC frames from 0; the VSYNC edge the guest waits for is on line
+     * 240 of each. The guest writes 6802h=30h (buffer switch) after its 5th
+     * edge, in frame 4, and 6801h=0 (split off) after its 10th, in frame 9. The
+     * split address is latched at column R1 of line 10, so a write made on line
+     * 240 of frame N first shows in the picture of frame N+1: frame 5 for the
+     * buffer, frame 10 for the removal. Sample i is taken i x 312 lines after
+     * reset, and CRTC line 0 starts a few lines after reset, so the sample falls
+     * in CRTC frame i-1 after line 242 and before that frame ends. A picture is
+     * presented at the third VSYNC line, line 242, so sample i sees the picture
+     * of frame i-1: the first buffer while i-1 <= 4 (i < 6), the split while
+     * i-1 <= 9 (i < 11). Coordinates are canvas = screen + (64, 39). */
     for (unsigned interval = 4; interval <= 14; ++interval) {
         CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
         CHECK(gx4000_get_frame(machine, &frame));
-        const bool first_buffer = interval < 7;
-        const bool split = interval < 12;
+        const bool first_buffer = interval < 6;
+        const bool split = interval < 11;
         const uint8_t structure = split ? 255 : 0;
-        expect_pixel(&frame, 0, 10, 255, 0, 0); /* Last line above the split. */
-        expect_pixel(&frame, 0, 11, 255, 0, 0); /* Control below the split. */
-        expect_pixel(&frame, 16, 10, 0, 0, 0);
-        for (unsigned x = 16; x < 64; ++x)
-            expect_pixel(&frame, x, 11, structure, 0, 0); /* Beam */
-        for (unsigned y = 12; y < 14; ++y) {
-            expect_pixel(&frame, 16, y, structure, 0, 0);
-            expect_pixel(&frame, 32, y, 0, 0, 0);
-            expect_pixel(&frame, 63, y, structure, 0, 0);
+        expect_pixel(&frame, 64, 49, 255, 0, 0); /* Last line above the split. */
+        expect_pixel(&frame, 64, 50, 255, 0, 0); /* Control below the split. */
+        expect_pixel(&frame, 80, 49, 0, 0, 0);
+        for (unsigned x = 80; x < 128; ++x)
+            expect_pixel(&frame, x, 50, structure, 0, 0); /* Beam */
+        for (unsigned y = 51; y < 53; ++y) {
+            expect_pixel(&frame, 80, y, structure, 0, 0);
+            expect_pixel(&frame, 96, y, 0, 0, 0);
+            expect_pixel(&frame, 127, y, structure, 0, 0);
         }
-        expect_pixel(&frame, 0, 16, first_buffer ? 255 : 0, 0, 0);
-        expect_pixel(&frame, 1, 16, split && !first_buffer ? 255 : 0, 0, 0);
+        expect_pixel(&frame, 64, 55, first_buffer ? 255 : 0, 0, 0);
+        expect_pixel(&frame, 65, 55, split && !first_buffer ? 255 : 0, 0, 0);
     }
     gx4000_destroy(machine);
     puts("authored ASIC screen split, buffer switch and ordinary removal verified");
@@ -1384,9 +2037,33 @@ enum {
     SCROLL_G = 0x00ff00
 };
 
+/* The 640x200 screen of a standard-sync cartridge lies at canvas = screen +
+ * (64, 39). */
+enum {
+    SCREEN_X = 64,
+    SCREEN_Y = 39,
+    SCREEN_WIDTH = 640,
+    SCREEN_HEIGHT = 200
+};
+
 static void expect_rgb(const gx4000_frame *frame, unsigned x, unsigned y, unsigned rgb)
 {
     expect_pixel(frame, x, y, (uint8_t)(rgb >> 16), (uint8_t)(rgb >> 8), (uint8_t)rgb);
+}
+
+static void expect_display(const gx4000_frame *frame, unsigned x, unsigned y, unsigned rgb)
+{
+    expect_rgb(frame, x + SCREEN_X, y + SCREEN_Y, rgb);
+}
+
+/* Every canvas pixel around the screen. */
+static void expect_surround(const gx4000_frame *frame, unsigned rgb)
+{
+    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y)
+        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x)
+            if (x < SCREEN_X || x >= SCREEN_X + SCREEN_WIDTH ||
+                y < SCREEN_Y || y >= SCREEN_Y + SCREEN_HEIGHT)
+                expect_rgb(frame, x, y, rgb);
 }
 
 /* Returns a frame drawn entirely with the given stage. */
@@ -1400,37 +2077,34 @@ static void scroll_stage(gx4000 *machine, unsigned stage, gx4000_frame *frame)
     CHECK(gx4000_get_frame(machine, frame));
 }
 
+/* The screen pixel (x, y) of a whole-canvas copy. */
+static unsigned frame_rgb(const uint8_t *rgb, unsigned x, unsigned y)
+{
+    const uint8_t *pixel = rgb + (y + SCREEN_Y) * GX4000_RGB_STRIDE + (x + SCREEN_X) * 3;
+    return (unsigned)pixel[0] << 16 | (unsigned)pixel[1] << 8 | pixel[2];
+}
+
 /* Every line but the sprite's: h border pixels, then the base frame moved right. */
 static void expect_shifted(const gx4000_frame *frame, const uint8_t *base, unsigned h)
 {
-    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y) {
+    for (unsigned y = 0; y < SCREEN_HEIGHT; ++y) {
         if (y == 100)
             continue;
-        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x) {
-            const uint8_t *from = base + y * GX4000_RGB_STRIDE + (x < h ? 0 : x - h) * 3;
-            const unsigned rgb = x < h ? (unsigned)SCROLL_B
-                                       : (unsigned)from[0] << 16 | (unsigned)from[1] << 8 | from[2];
-            expect_rgb(frame, x, y, rgb);
-        }
+        for (unsigned x = 0; x < SCREEN_WIDTH; ++x)
+            expect_display(frame, x, y, x < h ? (unsigned)SCROLL_B : frame_rgb(base, x - h, y));
     }
-}
-
-static unsigned frame_rgb(const uint8_t *rgb, unsigned x, unsigned y)
-{
-    const uint8_t *pixel = rgb + y * GX4000_RGB_STRIDE + x * 3;
-    return (unsigned)pixel[0] << 16 | (unsigned)pixel[1] << 8 | pixel[2];
 }
 
 /* The wider border over the base frame moved right by h. The sprite line is
  * left to the literals when the playfield moves, since the sprite does not. */
 static void expect_masked(const gx4000_frame *frame, const uint8_t *base, unsigned h)
 {
-    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y) {
-        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x) {
+    for (unsigned y = 0; y < SCREEN_HEIGHT; ++y) {
+        for (unsigned x = 0; x < SCREEN_WIDTH; ++x) {
             if (x < 16)
-                expect_rgb(frame, x, y, SCROLL_B);
+                expect_display(frame, x, y, SCROLL_B);
             else if (h == 0 || y != 100)
-                expect_rgb(frame, x, y, frame_rgb(base, x - h, y));
+                expect_display(frame, x, y, frame_rgb(base, x - h, y));
         }
     }
 }
@@ -1438,11 +2112,11 @@ static void expect_masked(const gx4000_frame *frame, const uint8_t *base, unsign
 /* Line y shows unscrolled line y + v, except where either holds the sprite. */
 static void expect_raised(const gx4000_frame *frame, const uint8_t *base, unsigned v)
 {
-    for (unsigned y = 0; y + v < GX4000_VIDEO_HEIGHT; ++y) {
+    for (unsigned y = 0; y + v < SCREEN_HEIGHT; ++y) {
         if (y == 100 || y + v == 100)
             continue;
-        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x)
-            expect_rgb(frame, x, y, frame_rgb(base, x, y + v));
+        for (unsigned x = 0; x < SCREEN_WIDTH; ++x)
+            expect_display(frame, x, y, frame_rgb(base, x, y + v));
     }
 }
 
@@ -1484,10 +2158,10 @@ static void scroll_relock_test(void)
     for (unsigned stage = 1; stage <= 2; ++stage) { /* Unlocked, then locked */
         scroll_stage(machine, stage, &frame);
         CHECK(gx4000_diagnostic_asic_unlocked(machine) == (stage == 1));
-        expect_rgb(&frame, 0, 0, SCROLL_B);
-        expect_rgb(&frame, 15, 0, SCROLL_B);
-        expect_rgb(&frame, 35, 0, SCROLL_K);
-        expect_rgb(&frame, 40, 0, SCROLL_R);
+        expect_display(&frame, 0, 0, SCROLL_B);
+        expect_display(&frame, 15, 0, SCROLL_B);
+        expect_display(&frame, 35, 0, SCROLL_K);
+        expect_display(&frame, 40, 0, SCROLL_R);
     }
 
     gx4000_destroy(machine);
@@ -1502,137 +2176,141 @@ static void scroll_native_test(const char *path)
     static uint8_t base[SCROLL_FRAME_BYTES];
 
     scroll_stage(machine, 1, &frame); /* Never written */
-    expect_rgb(&frame, 32, 0, SCROLL_R);
-    expect_rgb(&frame, 0, 24, SCROLL_R);
-    expect_rgb(&frame, 15, 24, SCROLL_R);
-    expect_rgb(&frame, 634, 24, SCROLL_R);
-    expect_rgb(&frame, 639, 24, SCROLL_R);
-    expect_rgb(&frame, 7, 100, SCROLL_K);
-    expect_rgb(&frame, 8, 100, SCROLL_G);
-    expect_rgb(&frame, 23, 100, SCROLL_G);
-    expect_rgb(&frame, 24, 100, SCROLL_K);
+    expect_display(&frame, 32, 0, SCROLL_R);
+    expect_display(&frame, 0, 24, SCROLL_R);
+    expect_display(&frame, 15, 24, SCROLL_R);
+    expect_display(&frame, 634, 24, SCROLL_R);
+    expect_display(&frame, 639, 24, SCROLL_R);
+    expect_display(&frame, 7, 100, SCROLL_K);
+    expect_display(&frame, 8, 100, SCROLL_G);
+    expect_display(&frame, 23, 100, SCROLL_G);
+    expect_display(&frame, 24, 100, SCROLL_K);
     for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y)
         memcpy(base + y * GX4000_RGB_STRIDE, frame.rgb + y * frame.stride, GX4000_RGB_STRIDE);
 
     scroll_stage(machine, 2, &frame); /* 05h */
-    expect_rgb(&frame, 0, 24, SCROLL_B);
-    expect_rgb(&frame, 4, 24, SCROLL_B);
-    expect_rgb(&frame, 5, 24, SCROLL_R);
-    expect_rgb(&frame, 15, 24, SCROLL_K);
-    expect_rgb(&frame, 20, 24, SCROLL_R);
-    expect_rgb(&frame, 634, 24, SCROLL_K);
-    expect_rgb(&frame, 639, 24, SCROLL_R);
-    expect_rgb(&frame, 0, 25, SCROLL_B);
-    expect_rgb(&frame, 37, 0, SCROLL_R);
-    expect_rgb(&frame, 8, 100, SCROLL_G);
-    expect_rgb(&frame, 23, 100, SCROLL_G);
+    expect_display(&frame, 0, 24, SCROLL_B);
+    expect_display(&frame, 4, 24, SCROLL_B);
+    expect_display(&frame, 5, 24, SCROLL_R);
+    expect_display(&frame, 15, 24, SCROLL_K);
+    expect_display(&frame, 20, 24, SCROLL_R);
+    expect_display(&frame, 634, 24, SCROLL_K);
+    expect_display(&frame, 639, 24, SCROLL_R);
+    expect_display(&frame, 0, 25, SCROLL_B);
+    expect_display(&frame, 37, 0, SCROLL_R);
+    expect_display(&frame, 8, 100, SCROLL_G);
+    expect_display(&frame, 23, 100, SCROLL_G);
     expect_shifted(&frame, base, 5);
+    expect_surround(&frame, SCROLL_B);
 
     scroll_stage(machine, 3, &frame); /* 0Fh */
-    expect_rgb(&frame, 0, 24, SCROLL_B);
-    expect_rgb(&frame, 14, 24, SCROLL_B);
-    expect_rgb(&frame, 15, 24, SCROLL_R);
-    expect_rgb(&frame, 16, 24, SCROLL_K);
-    expect_rgb(&frame, 30, 24, SCROLL_R);
-    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_display(&frame, 0, 24, SCROLL_B);
+    expect_display(&frame, 14, 24, SCROLL_B);
+    expect_display(&frame, 15, 24, SCROLL_R);
+    expect_display(&frame, 16, 24, SCROLL_K);
+    expect_display(&frame, 30, 24, SCROLL_R);
+    expect_display(&frame, 8, 100, SCROLL_G);
     expect_shifted(&frame, base, 15);
+    expect_surround(&frame, SCROLL_B);
 
     scroll_stage(machine, 4, &frame); /* 8Fh */
-    expect_rgb(&frame, 0, 24, SCROLL_B);
-    expect_rgb(&frame, 14, 24, SCROLL_B);
-    expect_rgb(&frame, 15, 24, SCROLL_B);
-    expect_rgb(&frame, 16, 24, SCROLL_K);
-    expect_rgb(&frame, 30, 24, SCROLL_R);
-    expect_rgb(&frame, 8, 100, SCROLL_B);
-    expect_rgb(&frame, 15, 100, SCROLL_B);
-    expect_rgb(&frame, 16, 100, SCROLL_G);
-    expect_rgb(&frame, 23, 100, SCROLL_G);
+    expect_display(&frame, 0, 24, SCROLL_B);
+    expect_display(&frame, 14, 24, SCROLL_B);
+    expect_display(&frame, 15, 24, SCROLL_B);
+    expect_display(&frame, 16, 24, SCROLL_K);
+    expect_display(&frame, 30, 24, SCROLL_R);
+    expect_display(&frame, 8, 100, SCROLL_B);
+    expect_display(&frame, 15, 100, SCROLL_B);
+    expect_display(&frame, 16, 100, SCROLL_G);
+    expect_display(&frame, 23, 100, SCROLL_G);
     expect_masked(&frame, base, 15);
+    expect_surround(&frame, SCROLL_B);
 
     scroll_stage(machine, 5, &frame); /* 80h */
-    expect_rgb(&frame, 0, 24, SCROLL_B);
-    expect_rgb(&frame, 15, 24, SCROLL_B);
-    expect_rgb(&frame, 16, 24, SCROLL_K);
-    expect_rgb(&frame, 32, 0, SCROLL_R);
-    expect_rgb(&frame, 634, 24, SCROLL_R);
-    expect_rgb(&frame, 639, 24, SCROLL_R);
-    expect_rgb(&frame, 8, 100, SCROLL_B);
-    expect_rgb(&frame, 16, 100, SCROLL_G);
+    expect_display(&frame, 0, 24, SCROLL_B);
+    expect_display(&frame, 15, 24, SCROLL_B);
+    expect_display(&frame, 16, 24, SCROLL_K);
+    expect_display(&frame, 32, 0, SCROLL_R);
+    expect_display(&frame, 634, 24, SCROLL_R);
+    expect_display(&frame, 639, 24, SCROLL_R);
+    expect_display(&frame, 8, 100, SCROLL_B);
+    expect_display(&frame, 16, 100, SCROLL_G);
     expect_masked(&frame, base, 0);
+    expect_surround(&frame, SCROLL_B);
 
     scroll_stage(machine, 6, &frame); /* 30h */
-    expect_rgb(&frame, 35, 0, SCROLL_R);
-    expect_rgb(&frame, 39, 4, SCROLL_R);
-    expect_rgb(&frame, 48, 5, SCROLL_R); /* First line from the next row */
-    expect_rgb(&frame, 50, 7, SCROLL_R);
-    expect_rgb(&frame, 51, 8, SCROLL_R);
-    expect_rgb(&frame, 0, 21, SCROLL_R);
-    expect_rgb(&frame, 0, 199, SCROLL_R);
-    expect_rgb(&frame, 8, 97, SCROLL_K);
-    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_display(&frame, 35, 0, SCROLL_R);
+    expect_display(&frame, 39, 4, SCROLL_R);
+    expect_display(&frame, 48, 5, SCROLL_R); /* First line from the next row */
+    expect_display(&frame, 50, 7, SCROLL_R);
+    expect_display(&frame, 51, 8, SCROLL_R);
+    expect_display(&frame, 0, 21, SCROLL_R);
+    expect_display(&frame, 0, 199, SCROLL_R);
+    expect_display(&frame, 8, 97, SCROLL_K);
+    expect_display(&frame, 8, 100, SCROLL_G);
     expect_raised(&frame, base, 3);
+    expect_surround(&frame, SCROLL_B);
 
     scroll_stage(machine, 7, &frame); /* 70h */
-    expect_rgb(&frame, 39, 0, SCROLL_R);
-    expect_rgb(&frame, 48, 1, SCROLL_R);
-    expect_rgb(&frame, 54, 7, SCROLL_R);
-    expect_rgb(&frame, 0, 195, SCROLL_R);
-    expect_rgb(&frame, 0, 199, SCROLL_K);
-    expect_rgb(&frame, 8, 100, SCROLL_G);
+    expect_display(&frame, 39, 0, SCROLL_R);
+    expect_display(&frame, 48, 1, SCROLL_R);
+    expect_display(&frame, 54, 7, SCROLL_R);
+    expect_display(&frame, 0, 195, SCROLL_R);
+    expect_display(&frame, 0, 199, SCROLL_K);
+    expect_display(&frame, 8, 100, SCROLL_G);
     expect_raised(&frame, base, 7);
+    expect_surround(&frame, SCROLL_B);
 
     scroll_stage(machine, 8, &frame); /* B5h, split after line 39 */
-    expect_rgb(&frame, 0, 0, SCROLL_B);
-    expect_rgb(&frame, 40, 0, SCROLL_R);
-    expect_rgb(&frame, 15, 39, SCROLL_B);
-    expect_rgb(&frame, 0, 40, SCROLL_B);
-    expect_rgb(&frame, 64, 40, SCROLL_K);
-    expect_rgb(&frame, 69, 40, SCROLL_R);
-    expect_rgb(&frame, 85, 45, SCROLL_R);
-    expect_rgb(&frame, 69, 43, SCROLL_K);
+    expect_display(&frame, 0, 0, SCROLL_B);
+    expect_display(&frame, 40, 0, SCROLL_R);
+    expect_display(&frame, 15, 39, SCROLL_B);
+    expect_display(&frame, 0, 40, SCROLL_B);
+    expect_display(&frame, 64, 40, SCROLL_K);
+    expect_display(&frame, 69, 40, SCROLL_R);
+    expect_display(&frame, 85, 45, SCROLL_R);
+    expect_display(&frame, 69, 43, SCROLL_K);
 
     scroll_stage(machine, 9, &frame); /* 60h, split after line 10 */
-    expect_rgb(&frame, 38, 0, SCROLL_R);
+    expect_display(&frame, 38, 0, SCROLL_R);
     /* Inference, not measured on hardware: MAME and Caprice32 carry into
      * SSA + R1 here and CPCEC does not. If hardware proves to follow CPCEC,
      * (96,11) becomes K, and this literal (here and in the libretro test)
      * changes together with the renderer. */
-    expect_rgb(&frame, 96, 11, SCROLL_R);
+    expect_display(&frame, 96, 11, SCROLL_R);
 
     /* Write timing is an inference: see the renderer. */
     scroll_mid_line(machine, &frame);
-    expect_rgb(&frame, 0, 63, SCROLL_K);
-    expect_rgb(&frame, 0, 64, SCROLL_K);
-    expect_rgb(&frame, 16, 64, SCROLL_R);  /* Drawn before the write */
-    expect_rgb(&frame, 592, 64, SCROLL_R); /* New raster, old shift */
-    expect_rgb(&frame, 597, 64, SCROLL_K);
-    expect_rgb(&frame, 0, 65, SCROLL_B);
-    expect_rgb(&frame, 592, 65, SCROLL_K);
-    expect_rgb(&frame, 597, 65, SCROLL_R);
+    expect_display(&frame, 0, 63, SCROLL_K);
+    expect_display(&frame, 0, 64, SCROLL_K);
+    expect_display(&frame, 16, 64, SCROLL_R);  /* Drawn before the write */
+    expect_display(&frame, 592, 64, SCROLL_R); /* New raster, old shift */
+    expect_display(&frame, 597, 64, SCROLL_K);
+    expect_display(&frame, 0, 65, SCROLL_B);
+    expect_display(&frame, 592, 65, SCROLL_K);
+    expect_display(&frame, 597, 65, SCROLL_R);
 
     /* D0h with 16-line characters. Inference, not measured on hardware: the
      * carry is taken above R9, not above raster 7, and adds R1. Line y reads
      * row (y / 16) at raster y % 16 + 5, one row on when that exceeds 15, from
      * C000h + (raster & 7) * 800h + (row * 32 + character) * 2 + byte. */
     scroll_stage(machine, 11, &frame);
-    expect_rgb(&frame, 96, 4, SCROLL_R);   /* Raster 9: still row 0 */
-    expect_rgb(&frame, 112, 4, SCROLL_K);
-    expect_rgb(&frame, 160, 10, SCROLL_R); /* Raster 15: last without carry */
-    expect_rgb(&frame, 288, 11, SCROLL_R); /* Raster 16: first from row 1 */
-    expect_rgb(&frame, 112, 12, SCROLL_R); /* Raster 17: row 1 is 32 characters on */
-    expect_rgb(&frame, 96, 12, SCROLL_K);
+    expect_display(&frame, 96, 4, SCROLL_R);   /* Raster 9: still row 0 */
+    expect_display(&frame, 112, 4, SCROLL_K);
+    expect_display(&frame, 160, 10, SCROLL_R); /* Raster 15: last without carry */
+    expect_display(&frame, 288, 11, SCROLL_R); /* Raster 16: first from row 1 */
+    expect_display(&frame, 112, 12, SCROLL_R); /* Raster 17: row 1 is 32 characters on */
+    expect_display(&frame, 96, 12, SCROLL_K);
 
     scroll_stage(machine, 12, &frame); /* B5h, split off */
-    expect_rgb(&frame, 0, 0, SCROLL_B);
-    expect_rgb(&frame, 40, 0, SCROLL_R);
-    expect_rgb(&frame, 15, 100, SCROLL_B);
-    expect_rgb(&frame, 16, 100, SCROLL_G);
+    expect_display(&frame, 0, 0, SCROLL_B);
+    expect_display(&frame, 40, 0, SCROLL_R);
+    expect_display(&frame, 15, 100, SCROLL_B);
+    expect_display(&frame, 16, 100, SCROLL_G);
 
     CHECK(gx4000_reset(machine));
     first_frame(machine, &frame);
-    for (unsigned y = 0; y < GX4000_VIDEO_HEIGHT; ++y)
-        for (unsigned x = 0; x < GX4000_VIDEO_WIDTH; ++x)
-            expect_rgb(&frame, x, y, frame_rgb(base, x, y));
+    CHECK(memcmp(frame.rgb, base, sizeof(base)) == 0);
 
     gx4000_destroy(machine);
     puts("authored ASIC soft scroll verified");
@@ -1666,6 +2344,7 @@ static fixture make_rom_select_cartridge(void)
     static const uint8_t halt = 0x76, di = 0xf3;
     fixture code = {0};
     append(&code, &di, 1);
+    standard_sync(&code);
     for (unsigned i = 0; i <= ROM_SELECT_COUNT; ++i)
         store_byte(&code, (uint16_t)(ROM_SELECT_LOG + i), ROM_SELECT_CLEAR);
     copy_byte(&code, 0xc000, ROM_SELECT_LOG);
@@ -1839,6 +2518,8 @@ int main(int argc, char **argv)
         legacy_irq_test();
     else if (strcmp(argv[1], "rom-select") == 0)
         rom_select_native_test(NULL);
+    else if (strcmp(argv[1], "spectrum") == 0)
+        spectrum_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;

@@ -120,6 +120,13 @@ expect_reject 'guide loses the relock limit' 'docs/playtest.md lacks the phrase:
 expect_reject 'notes lose the relock limit' 'docs/release-notes.md lacks the phrase: ASIC relock' 'edit docs/release-notes.md "s/ASIC relock/relock/g"'
 expect_reject 'release notes deleted' 'docs/release-notes.md is missing' 'rm docs/release-notes.md'
 expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version $version_re/version $next/"'
+expect_reject 'guide Deck sentence changed alone' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/These $version_re files/These $next files/"'
+expect_reject 'notes Deck sentence changed alone' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/These $version_re files/These $next files/"'
+expect_reject 'guide bundle suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version_re,/geeks4k version $version-dev,/"'
+expect_reject 'guide core-label suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k core label" 'edit docs/playtest.md "s/geeks4k ($version_re)/geeks4k ($version-dev)/"'
+expect_reject 'notes document suffixed statement' "docs/release-notes.md version statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/version $version_re/version $version-dev/"'
+expect_reject 'guide Deck suffixed statement' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/These $version_re files/These $version-dev files/"'
+expect_reject 'notes Deck suffixed statement' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/These $version_re files/These $version-dev files/"'
 expect_reject 'runner loses a list name arm' 'has no arm for libretro-dma-list.cpr' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
 expect_reject 'stale outside-the-bundle sentence in the guide' 'docs/playtest.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>docs/playtest.md'
 expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>README.md'
@@ -129,17 +136,32 @@ expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'does not
 
 for f in docs/playtest.md docs/release-notes.md; do
     for phrase in 'soft scroll behaviour was measured' 'low three raster bits' \
-        'unresolved between emulators' '6C0Fh' 'have not been run on a Steam Deck' \
+        'unresolved between emulators' '768x272' '177:136' 'have not been run on a Steam Deck' \
+        'placement was not measured on hardware' \
         'loaded and unloaded two of its authored cartridges' \
-        'DMA interrupt behaviour was measured'; do
+        'DMA interrupt behaviour was measured' \
+        'high tones are quieter' 'never been listened to' 'not a GX4000 recording'; do
         # Join wrapped lines first, so the phrase is removed wherever it breaks.
         case $phrase in
-            6C0Fh) want="$f change list lacks: $phrase" ;;
+            768x272|177:136|'high tones are quieter') want="$f change list lacks: $phrase" ;;
             *) want="$f lacks the phrase: $phrase" ;;
         esac
         expect_reject "$f loses $phrase" "$want" \
             "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$phrase/removed/g'"
     done
+done
+for f in docs/playtest.md docs/release-notes.md; do
+    # The VSYNC length sentence contains a slash, so these use a vertical bar
+    # delimiter; the join above is repeated so the phrase is removed wherever
+    # it wraps.
+    length='VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware'
+    join="awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f "
+    expect_reject "$f loses the VSYNC pulse sentence" "$f lacks the phrase: A started VSYNC pulse is now counted to its width" \
+        "${join}'s|A started VSYNC pulse is now counted to its width|removed|'"
+    expect_reject "$f loses the VSYNC length sentence" "$f lacks the phrase: $length" \
+        "${join}'s|$length|removed|'"
+    expect_reject "$f affirms VSYNC measurement" "$f lacks the phrase: $length" \
+        "${join}'s|CRTC 3/4 behaviour and was not measured|CRTC 3/4 behaviour and was measured|'"
 done
 for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms soft scroll measurement" "$f does not say the soft scroll behaviour is unmeasured" \
@@ -148,12 +170,59 @@ done
 expect_reject 'guide affirms interrupt measurement' 'docs/playtest.md does not say the DMA interrupt behaviour is unmeasured' 'edit docs/playtest.md "s/None of this DMA interrupt/All of this DMA interrupt/"'
 expect_reject 'README affirms interrupt measurement' 'README.md does not say: None of this DMA interrupt' 'edit README.md "s/None of this$/All of this/"'
 expect_reject 'README affirms soft scroll measurement' 'README.md does not say: None of this was measured' 'edit README.md "s/None of this was measured/All of this was measured/"'
-expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These 0.11.0 files have been run on a Steam Deck." >>docs/playtest.md'
+expect_reject 'README affirms placement measurement' 'README.md does not say: placement was not measured on hardware' 'edit README.md "s/placement was not measured on hardware/placement was measured on hardware/"'
+expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
 expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'
 expect_reject 'sanitizer flags removed' 'public-history.yml line: CFLAGS' 'edit .github/workflows/public-history.yml "/CFLAGS: -fsanitize/d"'
 expect_reject 'public tree step removed' 'public-history.yml line: run: tests/public_tree_gate.sh' 'edit .github/workflows/public-history.yml "/run: tests\/public_tree_gate/d"'
 expect_reject 'history check removed' 'public-history.yml line: - run: tools/check-public-tree.sh' 'edit .github/workflows/public-history.yml "/run: tools\/check-public-tree/d"'
+
+# ---- ES-DE snippet and guide ----
+
+expect_reject 'workflow xmllint install removed' \
+    'public-history.yml line: run: sudo apt-get update && sudo apt-get install -y libxml2-utils' \
+    'edit .github/workflows/public-history.yml "/run: sudo apt-get update/d"'
+expect_reject 'platforms xmllint install removed' \
+    'platforms.yml line: xmllint install: found 0, expected 1' \
+    'edit .github/workflows/platforms.yml "/run: sudo apt-get update/d"'
+expect_reject 'snippet core renamed' 'snippet core: found 0, expected 1' \
+    'edit docs/es-de/es_systems.xml "s/geeks4k_libretro/geeks5k_libretro/"'
+expect_reject 'snippet extension changed' 'snippet extension: found 0, expected 1' \
+    'edit docs/es-de/es_systems.xml "s|<extension>.cpr .CPR</extension>|<extension>.bin .BIN</extension>|"'
+expect_reject 'snippet platform removed' 'snippet platform: found 0, expected 1' \
+    'edit docs/es-de/es_systems.xml "/<platform>gx4000<\/platform>/d"'
+expect_reject 'snippet gains a second system' 'snippet systems: found 2, expected 1' \
+    'awk "/<\/systemList>/ { print \"    <system>\"; print \"    </system>\" } { print }" docs/es-de/es_systems.xml > docs/es-de/es_systems.xml.new && mv docs/es-de/es_systems.xml.new docs/es-de/es_systems.xml'
+expect_reject 'snippet gains a one-line second system' 'snippet systems: found 2, expected 1' \
+    'awk "/<\/systemList>/ { print \"<system></system>\" } { print }" docs/es-de/es_systems.xml > docs/es-de/es_systems.xml.new && mv docs/es-de/es_systems.xml.new docs/es-de/es_systems.xml'
+expect_reject 'guide inline XML edited alone' 'guide inline XML differs from docs/es-de/es_systems.xml' \
+    'edit docs/playtest.md "/<fullname>Amstrad GX4000<\/fullname>/d"'
+expect_reject 'guide inline XML left unclosed' 'guide inline XML is not well-formed' \
+    'edit docs/playtest.md "s|</systemList>||"'
+expect_reject 'guide loses the restart instruction' 'guide does not say ES-DE must be started again' \
+    'edit docs/playtest.md "s/started again/reloaded/"'
+expect_reject 'guide loses the save location' 'guide does not say where to save the file' \
+    'edit docs/playtest.md "s|~/ES-DE/custom_systems/es_systems.xml|the ES-DE config folder|g"'
+
+# ---- measured wording and publish order ----
+
+expect_reject 'workflow loses the tag-the-PR-head rule' \
+    'docs/maintainer-workflow.md lacks the publish-order phrase: tag the pull request' \
+    "edit docs/maintainer-workflow.md 's/[Tt]ag the pull request/[Tt]ag the release/g'"
+expect_reject 'notes lose the colour explanation' \
+    'docs/release-notes.md lacks the colour phrase: value 6 of 15' \
+    "edit docs/release-notes.md 's/value 6 of 15/value 7 of 15/'"
+join="awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/release-notes.md >docs/release-notes.md.joined && mv docs/release-notes.md.joined docs/release-notes.md && edit docs/release-notes.md "
+expect_reject 'notes lose the measured high-band sentence' \
+    'docs/release-notes.md lacks the measured high-band sentence' \
+    "${join}'s/power above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total power/removed/g'"
+expect_reject 'guide reintroduces barely audible' \
+    'docs/playtest.md carries the retired audibility wording' \
+    'printf "%s\n" "A barely audible tone." >>docs/playtest.md'
+expect_reject 'notes reintroduce quieter and cleaner' \
+    'docs/release-notes.md carries the retired audibility wording' \
+    'printf "%s\n" "The output is quieter and cleaner." >>docs/release-notes.md'
 
 # ---- core info file ----
 
