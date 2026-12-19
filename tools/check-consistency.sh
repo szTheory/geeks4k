@@ -63,22 +63,39 @@ else
     fi
 fi
 
+# --- Section: version-statement helpers --------------------------------------
+# norm FILE: the file's text on one line with blanks squeezed, so wrapping
+# never hides or invents a match.
+norm() {
+    tr '\n' ' ' <"$1" 2>/dev/null | tr -s ' '
+}
+
+# version_token_re: one word carrying the version, any suffix and the trailing
+# delimiter, so a suffixed statement cannot pass as the version statement.
+version_token_re='[^ ]+'
+
+# version_statement FILE PATTERN EXPECTED MISSING_MESSAGE DISAGREE_MESSAGE:
+# every occurrence of PATTERN in FILE must equal EXPECTED exactly.
+version_statement() {
+    vs_found=$(norm "$1" | grep -Eo -- "$2" || true)
+    if [ -z "$vs_found" ]; then
+        fail "$4"
+    elif printf '%s\n' "$vs_found" | grep -vFx -- "$3" | grep -q .; then
+        fail "$5"
+    fi
+}
+
 # --- Section: guide version statements ---------------------------------------
 if [ -n "$version" ]; then
-    version_re=$(printf '%s\n' "$version" | sed 's/\./\\./g')
     guide=docs/playtest.md
-    for shape in 'geeks4k version [0-9]' '`geeks4k \([0-9]'; do
-        all=$(ere_count "$guide" "$shape")
-        good=$(grep -E -- "$shape" "$guide" 2>/dev/null |
-            grep -Ec -- "$version_re" || true)
-        num "guide statements" "$all" || continue
-        num "guide matching statements" "$good" || continue
-        if [ "$all" -lt 1 ]; then
-            fail "guide has no statement shaped like: $shape"
-        elif [ "$all" -ne "$good" ]; then
-            fail "guide statement disagrees with VERSION ($version): $shape"
-        fi
-    done
+    version_statement "$guide" "This bundle is geeks4k version $version_token_re," \
+        "This bundle is geeks4k version $version," \
+        "guide has no statement: This bundle is geeks4k version $version," \
+        "guide statement disagrees with VERSION ($version): geeks4k version"
+    version_statement "$guide" "\`geeks4k \($version_token_re\)\`" \
+        "\`geeks4k ($version)\`" \
+        "guide has no statement: \`geeks4k ($version)\`" \
+        "guide statement disagrees with VERSION ($version): geeks4k core label"
 fi
 
 # --- Section: source use sites and CMake wiring ------------------------------
@@ -152,12 +169,6 @@ want 'snippet systems' \
 want 'snippet system list close' "$(exact_count "$snippet" '</systemList>')" 1
 
 # --- Section: shared helpers for the sections below --------------------------
-# norm FILE: the file's text on one line with blanks squeezed, so wrapping
-# never hides or invents a match.
-norm() {
-    tr '\n' ' ' <"$1" 2>/dev/null | tr -s ' '
-}
-
 # has_token FILE NAME: NAME as a whole token in the non-comment lines of FILE.
 # The delimiter class includes the hyphen and the dot, so a short name inside
 # a longer one does not count.
@@ -322,12 +333,21 @@ for sentence in 'None of this DMA interrupt behaviour was measured' 'None of thi
     norm README.md | grep -qF -- "$sentence" || fail "README.md does not say: $sentence"
 done
 if [ -f "$notes" ] && [ -n "$version" ]; then
-    found=$(norm "$notes" | grep -Eo 'This is geeks4k version [0-9]+\.[0-9]+\.[0-9]+' || true)
-    if [ -z "$found" ]; then
-        fail "$notes has no statement: This is geeks4k version $version"
-    elif printf '%s\n' "$found" | grep -vFx -- "This is geeks4k version $version" | grep -q .; then
-        fail "$notes version statement disagrees with VERSION ($version)"
-    fi
+    version_statement "$notes" "This is geeks4k version $version_token_re\." \
+        "This is geeks4k version $version." \
+        "$notes has no statement: This is geeks4k version $version." \
+        "$notes version statement disagrees with VERSION ($version)"
+fi
+# The per-release Deck sentence names the files being handed over, so a stale
+# or suffixed version there is a missed bump even though it is prose.
+if [ -n "$version" ]; then
+    for f in "$guide" "$notes"; do
+        [ -f "$f" ] || continue
+        version_statement "$f" "These $version_token_re files have not been run on a Steam Deck" \
+            "These $version files have not been run on a Steam Deck" \
+            "$f has no statement: These $version files have not been run on a Steam Deck" \
+            "$f Deck statement disagrees with VERSION ($version)"
+    done
 fi
 # section FILE HEADING: the text under that heading, up to the next one.
 section() {

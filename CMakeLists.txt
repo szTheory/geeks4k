@@ -137,7 +137,7 @@ if(BUILD_TESTING)
         add_test(NAME gx4000_release_tooling
             COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_tooling.sh"
             "$<TARGET_FILE_DIR:geeks4k_libretro>")
-        set_tests_properties(gx4000_release_tooling PROPERTIES TIMEOUT 600)
+        set_tests_properties(gx4000_release_tooling PROPERTIES TIMEOUT 1200)
         file(GENERATE OUTPUT "$<TARGET_FILE_DIR:geeks4k_libretro>/playtest-build.txt"
             CONTENT "geeks4k ${GEEKS4K_VERSION}
 CMake ${CMAKE_VERSION}

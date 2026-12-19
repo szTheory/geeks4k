@@ -1,6 +1,6 @@
 # geeks4k release notes
 
-This is geeks4k version 0.13.0. It is a repository document and is not part of
+This is geeks4k version 0.14.0. It is a repository document and is not part of
 the playtest archive.
 
 ## What this release is
@@ -118,7 +118,7 @@ None of the following soft scroll behaviour was measured on hardware.
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
-interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.13.0 files
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.14.0 files
 have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
 1.22.2 on a virtual display, which shows nothing about speed, sound output or
 controllers.

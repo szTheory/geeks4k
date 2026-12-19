@@ -1,14 +1,14 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.13.0, an experimental libretro core. With the
+This bundle is geeks4k version 0.14.0, an experimental libretro core. With the
 core and a cartridge loaded, the bottom left of RetroArch's menu should show
-`geeks4k (0.13.0)` after RetroArch's own version. The bundle includes a core
+`geeks4k (0.14.0)` after RetroArch's own version. The bundle includes a core
 info file, and with it installed RetroArch names the core
 `Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64 with GLIBC 2.14 or newer.
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
-interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.13.0 files
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.14.0 files
 have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
 1.22.2 on a virtual display, which shows nothing about speed, sound output or
 controllers. The Steam Deck steps below have not been tried with these files.
