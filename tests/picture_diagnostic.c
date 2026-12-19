@@ -77,6 +77,21 @@ static fixture make_picture_cartridge(timing t)
     return finish(&code);
 }
 
+/* Pen 0 gets pen_code and the border pen 16 gets border_code, both legacy
+ * gate-array ink writes: 0x40 selects the ink write and the low five bits are
+ * the hardware ink code. */
+static fixture make_legacy_ink_cartridge(uint8_t pen_code, uint8_t border_code)
+{
+    fixture code = {0};
+    picture_start(&code);
+    out_byte(&code, 0x7f, 0x00);               /* select pen 0 */
+    out_byte(&code, 0x7f, 0x40 | pen_code);    /* ink for pen 0 */
+    out_byte(&code, 0x7f, 0x10);               /* select border pen 16 */
+    out_byte(&code, 0x7f, 0x40 | border_code); /* ink for border */
+    picture_timing(&code, &standard);
+    return finish(&code);
+}
+
 /* Unscaled sprites with every texel in pen 1 green. Each row of attributes is
  * X low, X high, Y low, Y high and the magnification byte. */
 static fixture make_sprites(timing t, const uint8_t attributes[][5], unsigned count)
@@ -132,6 +147,17 @@ static void expect_rectangle(const gx4000_frame *frame, rectangle area)
             expect_colour(frame, x, y, inside(area, x, y) ? red : blue);
 }
 
+/* inside_colour in the display area and outside_colour on the rest of the
+ * canvas. */
+static void expect_rectangle_colours(const gx4000_frame *frame, rectangle area,
+                                     colour inside_colour, colour outside_colour)
+{
+    for (unsigned y = 0; y < frame->height; ++y)
+        for (unsigned x = 0; x < frame->width; ++x)
+            expect_colour(frame, x, y,
+                          inside(area, x, y) ? inside_colour : outside_colour);
+}
+
 static void expect_all(const gx4000_frame *frame, colour c)
 {
     for (unsigned y = 0; y < frame->height; ++y)
@@ -177,6 +203,29 @@ static void expect_picture(timing t, rectangle area)
     wait_frame(machine, 2, &frame);
     expect_rectangle(&frame, area);
     gx4000_destroy(machine);
+}
+
+/* COLOR-01 to COLOR-03: exact RGB bytes for legacy gate-array inks over the
+ * standard picture rectangle. A threshold check would pass on the old 0x8
+ * table because 0x8 is also darker than 0xf; the half component must be
+ * exactly 102, not 136. */
+static void legacy_ink_test(void)
+{
+    static const struct {
+        uint8_t pen, border;
+        colour inside, outside;
+    } cases[] = {
+        {0x00, 0x0b, {102, 102, 102}, {255, 255, 255}} /* half grey / full white */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        const fixture image = make_legacy_ink_cartridge(cases[i].pen, cases[i].border);
+        gx4000 *machine = boot(&image);
+        gx4000_frame frame;
+        wait_frame(machine, 2, &frame);
+        expect_rectangle_colours(&frame, (rectangle){64, 704, 39, 239},
+                                 cases[i].inside, cases[i].outside);
+        gx4000_destroy(machine);
+    }
 }
 
 static void size_test(void)
@@ -1051,6 +1100,8 @@ int main(int argc, char **argv)
         sprite_area_test();
     else if (strcmp(argv[1], "late-arming") == 0)
         late_arming_test();
+    else if (strcmp(argv[1], "legacy-ink") == 0)
+        legacy_ink_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;

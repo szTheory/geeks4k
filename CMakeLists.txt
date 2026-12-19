@@ -51,7 +51,7 @@ if(BUILD_TESTING)
     add_test(NAME gx4000_dma_irq_timing COMMAND sound_dma_diagnostic dma-irq-timing)
     add_test(NAME gx4000_rom_select COMMAND cartridge_diagnostic rom-select)
     foreach(picture_case size position clip sprites period vsync hsync arming replay
-            extremes lines ticks sprite-area late-arming)
+            extremes lines ticks sprite-area late-arming legacy-ink)
         add_test(NAME gx4000_picture_${picture_case}
             COMMAND picture_diagnostic ${picture_case})
     endforeach()
