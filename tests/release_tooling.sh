@@ -187,6 +187,12 @@ expect_reject 'snippet platform removed' 'snippet platform: found 0, expected 1'
     'edit docs/es-de/es_systems.xml "/<platform>gx4000<\/platform>/d"'
 expect_reject 'snippet gains a second system' 'snippet systems: found 2, expected 1' \
     'awk "/<\/systemList>/ { print \"    <system>\"; print \"    </system>\" } { print }" docs/es-de/es_systems.xml > docs/es-de/es_systems.xml.new && mv docs/es-de/es_systems.xml.new docs/es-de/es_systems.xml'
+expect_reject 'snippet gains a one-line second system' 'snippet systems: found 2, expected 1' \
+    'awk "/<\/systemList>/ { print \"<system></system>\" } { print }" docs/es-de/es_systems.xml > docs/es-de/es_systems.xml.new && mv docs/es-de/es_systems.xml.new docs/es-de/es_systems.xml'
+expect_reject 'guide inline XML edited alone' 'guide inline XML differs from docs/es-de/es_systems.xml' \
+    'edit docs/playtest.md "/<fullname>Amstrad GX4000<\/fullname>/d"'
+expect_reject 'guide inline XML left unclosed' 'guide inline XML is not well-formed' \
+    'edit docs/playtest.md "s|</systemList>||"'
 expect_reject 'guide loses the restart instruction' 'guide does not say ES-DE must be started again' \
     'edit docs/playtest.md "s/started again/reloaded/"'
 expect_reject 'guide loses the save location' 'guide does not say where to save the file' \

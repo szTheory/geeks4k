@@ -146,7 +146,9 @@ want 'snippet platform' "$(exact_count "$snippet" '<platform>gx4000</platform>')
 want 'snippet theme' "$(exact_count "$snippet" '<theme>gx4000</theme>')" 1
 want 'snippet core' "$(ere_count "$snippet" 'geeks4k_libretro\.so')" 1
 # Override only the bundled gx4000 system; a second system must be refused.
-want 'snippet systems' "$(exact_count "$snippet" '<system>')" 1
+# A structural count also sees a second system written on one line.
+want 'snippet systems' \
+    "$(xmllint --xpath 'count(/systemList/system)' "$snippet" 2>/dev/null)" 1
 want 'snippet system list close' "$(exact_count "$snippet" '</systemList>')" 1
 
 # --- Section: shared helpers for the sections below --------------------------
@@ -276,6 +278,16 @@ if [ -f "$guide" ]; then
         '<command label="geeks4k">%EMULATOR_RETROARCH% -L %CORE_RETROARCH%/geeks4k_libretro.so %ROM%</command>'; do
         want "guide inline XML line: $line" "$(exact_count "$guide" "$line")" 1
     done
+    # The fenced block is the copy a player saves, so it must be the same file
+    # as the validated snippet, not just carry the same key lines.
+    awk '/^```xml$/{on=1;next} /^```$/{on=0} on' "$guide" \
+        >"$tmp/guide-es_systems.xml"
+    if command -v xmllint >/dev/null 2>&1 &&
+        ! xmllint --noout --nonet "$tmp/guide-es_systems.xml" 2>/dev/null; then
+        fail 'guide inline XML is not well-formed'
+    elif ! cmp -s "$tmp/guide-es_systems.xml" "$snippet"; then
+        fail 'guide inline XML differs from docs/es-de/es_systems.xml'
+    fi
 fi
 
 phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
