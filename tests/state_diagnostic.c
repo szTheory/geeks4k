@@ -692,9 +692,23 @@ static void hostile(void)
     expect_refusal(machine, valid, 0, GX4000_STATE_LENGTH);
     expect_refusal(machine, NULL, GX4000_STATE_SIZE, GX4000_STATE_LENGTH);
 
+    /* Native save refusals (SAVE-01 empty): a NULL machine or buffer, a short
+     * or zero size, and a cart-less machine are each refused. The libretro
+     * shim returns false before these native branches, so this is the only
+     * place they execute. */
+    CHECK(gx4000_save_state(NULL, patched, GX4000_STATE_SIZE) ==
+          GX4000_STATE_LENGTH);
+    CHECK(gx4000_save_state(machine, NULL, GX4000_STATE_SIZE) ==
+          GX4000_STATE_LENGTH);
+    CHECK(gx4000_save_state(machine, patched, 0) == GX4000_STATE_LENGTH);
+    CHECK(gx4000_save_state(machine, patched, GX4000_STATE_SIZE - 1) ==
+          GX4000_STATE_LENGTH);
+
     gx4000 *empty = gx4000_create();
     CHECK(empty != NULL);
     CHECK(gx4000_load_state(empty, valid, GX4000_STATE_SIZE) ==
+          GX4000_NO_CARTRIDGE);
+    CHECK(gx4000_save_state(empty, patched, GX4000_STATE_SIZE) ==
           GX4000_NO_CARTRIDGE);
     gx4000_destroy(empty);
 
