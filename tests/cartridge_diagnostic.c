@@ -1993,17 +1993,17 @@ static fixture make_crtc_read_cartridge(void)
     crtc_write(&code, 10, 0x11);
     crtc_write(&code, 11, 0x22);
     crtc_write(&code, 12, 0xc5);
-    crtc_write(&code, 13, 0x34);
+    crtc_write(&code, 13, 0xb4);
     crtc_write(&code, 14, 0x15);
     crtc_write(&code, 15, 0x67);
 
     /* Alias table and both read ports. */
     crtc_read(&code, 12, 0xbf, CRTC_READBACK + 3);   /* 0xc5 */
     crtc_read(&code, 12, 0xbe, CRTC_READBACK + 4);   /* 0xc5 */
-    crtc_read(&code, 13, 0xbf, CRTC_READBACK + 5);   /* 0x34 */
+    crtc_read(&code, 13, 0xbf, CRTC_READBACK + 5);   /* 0xb4 */
     crtc_read(&code, 4,  0xbf, CRTC_READBACK + 6);   /* 0xc5 */
     crtc_read(&code, 20, 0xbf, CRTC_READBACK + 7);   /* 0xc5 */
-    crtc_read(&code, 5,  0xbf, CRTC_READBACK + 8);   /* 0x34 */
+    crtc_read(&code, 5,  0xbf, CRTC_READBACK + 8);   /* 0xb4 */
     crtc_read(&code, 6,  0xbf, CRTC_READBACK + 9);   /* 0x15 */
     crtc_read(&code, 7,  0xbf, CRTC_READBACK + 10);  /* 0x67 */
     crtc_read(&code, 31, 0xbf, CRTC_READBACK + 11);  /* 0x67 */
@@ -2062,7 +2062,7 @@ static void crtc_read_test(void)
 {
     static const uint8_t expected[] = {
         0x00, 0x40, 0x10,
-        0xc5, 0xc5, 0x34, 0xc5, 0xc5, 0x34,
+        0xc5, 0xc5, 0xb4, 0xc5, 0xc5, 0xb4,
         0x15, 0x67, 0x67, 0x00, 0x00, 0x00,
         0x00, 0x40, 0x40, 0x10, 0x10,
         0xc5, 0x67, 0x3f, 0xff,
