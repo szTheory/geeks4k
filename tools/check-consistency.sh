@@ -217,6 +217,19 @@ else
     fi
 fi
 
+# --- Section: counter wrapper -------------------------------------------------
+# The wrapper sources the one authored list and must not hard-code a cartridge
+# path, so cartridges.list stays the single source of the bundle.
+wrapper=tools/run-io-counter.sh
+if [ ! -f "$wrapper" ]; then
+    fail "$wrapper is missing"
+else
+    want 'run-io-counter sources the list' \
+        "$(grep -v '^[[:space:]]*#' "$wrapper" 2>/dev/null | grep -Fc -- 'cartridges.list' || true)" 1
+    want 'run-io-counter hard-codes a cartridge name in a path' \
+        "$(grep -v '^[[:space:]]*#' "$wrapper" 2>/dev/null | grep -c '/libretro-' || true)" 0
+fi
+
 # --- Section: guide cartridge bullets ----------------------------------------
 guide=docs/playtest.md
 if [ "$list_ok" -eq 1 ] && [ -f "$guide" ]; then

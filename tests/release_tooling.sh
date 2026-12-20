@@ -119,6 +119,8 @@ expect_reject 'README count word stale' 'README.md does not say: nine authored c
 expect_reject 'release notes count word stale' 'docs/release-notes.md does not say: nine authored cartridges' 'edit docs/release-notes.md "s/Nine authored cartridges/Five authored cartridges/"'
 expect_reject 'stage hard-codes a cartridge path' 'tools/stage-libretro.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/stage-libretro.sh'
 expect_reject 'package hard-codes a cartridge path' 'tools/package-playtest.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/package-playtest.sh'
+expect_reject 'run-io-counter stops sourcing the list' 'run-io-counter sources the list: found 0, expected 1' 'edit tools/run-io-counter.sh "s/cartridges\.list/cartridges.lst/g"'
+expect_reject 'run-io-counter hard-codes a cartridge path' 'run-io-counter hard-codes a cartridge name in a path: found 1, expected 0' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/run-io-counter.sh'
 expect_reject 'package stops naming a fixed member' 'does not name the archive member THIRD-PARTY-NOTICES.txt' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/THIRD-PARTY-NOTICES\.txt/THIRD-PARTY-NOTICES.TXT/g"'
 expect_reject 'guide loses a required phrase' 'docs/playtest.md lacks the phrase: two-channel spacing' 'edit docs/playtest.md "s/two-channel spacing/two-channel gap/g"'
 expect_reject 'notes lose a required phrase' 'docs/release-notes.md lacks the phrase: two-channel spacing' 'edit docs/release-notes.md "s/two-channel spacing/two-channel gap/g"'
@@ -300,16 +302,148 @@ STUB
 fi
 printf 'release tooling: stand-ins used:%s\n' "${stand_ins:- none}"
 
-# fixture_dir DEST [OMIT]: core, diagnostic, build description and fixtures.
+# fixture_dir DEST [OMIT]: core, diagnostics, build description and fixtures.
 fixture_dir() {
     mkdir -p "$1"
-    cp "$build_dir/$core_name" "$build_dir/libretro_diagnostic" "$build_dir/playtest-build.txt" "$1/"
+    cp "$build_dir/$core_name" "$build_dir/libretro_diagnostic" \
+        "$build_dir/io_counter_diagnostic" "$build_dir/playtest-build.txt" "$1/"
     for cart in $cartridges; do
         if [ "$cart" != "${2:-}" ]; then
             cp "$build_dir/$cart" "$1/$cart"
         fi
     done
 }
+
+# ---- counter wrapper -------------------------------------------------------
+
+# ioct_tree DIR: an isolated copy of tools/ with its own .local/, so the
+# wrapper's source root is the tree and the real source .local/ is untouched.
+ioct_tree() {
+    mkdir -p "$1"
+    cp -R "$source_root/tools" "$1/tools"
+    mkdir -p "$1/.local"
+}
+
+ioct_build=$work/ioct-build
+fixture_dir "$ioct_build"
+
+# A complete fixture directory prints one LABEL per listed name and RETAIL none.
+ioct_complete=$work/ioct-complete
+ioct_tree "$ioct_complete"
+status=0
+out=$("$ioct_complete/tools/run-io-counter.sh" "$ioct_build" 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper refused a complete fixture directory (status $status)"
+elif [ "$(printf '%s\n' "$out" | grep -c '^LABEL ')" -ne "$cartridge_count" ]; then
+    fail 'counter wrapper did not print one LABEL per listed name'
+elif ! printf '%s\n' "$out" | grep -q '^RETAIL none$'; then
+    fail 'counter wrapper did not print RETAIL none'
+elif ! printf '%s\n' "$out" | grep -q "^COUNTER-RUN format=1 cartridges=$cartridge_count frames=300 gating=none$"; then
+    fail 'counter wrapper printed a wrong trailer'
+elif [ "$(ls "$ioct_complete/.local/io-counter" | wc -l | tr -d ' ')" -ne "$cartridge_count" ]; then
+    fail 'counter wrapper did not write one log per authored cartridge'
+fi
+
+# A missing authored cartridge is refused by name and exits 1.
+ioct_missing_build=$work/ioct-missing-build
+fixture_dir "$ioct_missing_build" libretro-split.cpr
+ioct_missing=$work/ioct-missing
+ioct_tree "$ioct_missing"
+status=0
+out=$("$ioct_missing/tools/run-io-counter.sh" "$ioct_missing_build" 2>&1) || status=$?
+if [ "$status" -ne 1 ]; then
+    fail "counter wrapper did not refuse a missing cartridge with status 1 (status $status)"
+elif ! printf '%s\n' "$out" | grep -q 'libretro-split.cpr'; then
+    fail 'counter wrapper refusal did not name the missing cartridge'
+fi
+
+# An empty authored list is refused instead of printing cartridges=0.
+ioct_empty=$work/ioct-empty
+ioct_tree "$ioct_empty"
+edit "$ioct_empty/tools/cartridges.list" 's/^cartridges=".*"$/cartridges=""/'
+status=0
+out=$("$ioct_empty/tools/run-io-counter.sh" "$ioct_build" 2>&1) || status=$?
+if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'No cartridges to check'; then
+    fail "counter wrapper did not refuse an empty list with status 1 (status $status)"
+fi
+
+# Containment cases run from one isolated tree with its own .local/.
+ioct_contain=$work/ioct-contain
+ioct_tree "$ioct_contain"
+mkdir "$ioct_contain/outside"
+cp "$build_dir/libretro-av.cpr" "$ioct_contain/outside/target.cpr"
+
+# A retail path outside .local/ is refused without echoing it or writing a log.
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/outside/target.cpr" 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper treated an outside-.local refusal as an error (status $status)"
+elif ! printf '%s\n' "$out" | grep -q '^RETAIL refused reason=outside-local$'; then
+    fail 'counter wrapper did not refuse an outside-.local path with the neutral reason'
+elif printf '%s\n' "$out" | grep -Fq "$ioct_contain"; then
+    fail 'counter wrapper echoed the outside-.local path'
+fi
+[ ! -e "$ioct_contain/.local/io-counter/retail-1.log" ] ||
+    fail 'counter wrapper wrote a log for a refused outside-.local path'
+
+# A .local/ symlink whose target is outside .local/ is refused and writes no log.
+ln -s "$ioct_contain/outside/target.cpr" "$ioct_contain/.local/escape.cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/escape.cpr" 2>&1) || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^RETAIL refused reason=symlink-escape$'; then
+    fail "counter wrapper did not refuse a .local symlink escape (status $status)"
+fi
+[ ! -e "$ioct_contain/.local/io-counter/retail-1.log" ] ||
+    fail 'counter wrapper wrote a log for a refused symlink escape'
+
+# A contained retail file produces a log and a LABEL with a 64-hex digest.
+cp "$build_dir/libretro-av.cpr" "$ioct_contain/.local/retail.cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/retail.cpr" --label retail-1 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper refused a contained retail file (status $status)"
+elif ! printf '%s\n' "$out" |
+    grep -Eq '^LABEL retail-1 sha256=[0-9a-f]{64} log=\.local/io-counter/retail-1\.log$'; then
+    fail 'counter wrapper did not print a contained retail LABEL with a 64-hex digest'
+fi
+[ -f "$ioct_contain/.local/io-counter/retail-1.log" ] ||
+    fail 'counter wrapper wrote no log for a contained retail file'
+
+# A contained retail basename with spaces and parentheses runs without echoing it.
+cp "$build_dir/libretro-av.cpr" "$ioct_contain/.local/My Game (Rev 1).cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/My Game (Rev 1).cpr" --label spaced 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper refused a spaced contained retail filename (status $status)"
+elif ! printf '%s\n' "$out" | grep -Eq '^LABEL spaced sha256=[0-9a-f]{64} '; then
+    fail 'counter wrapper printed no LABEL for a spaced contained retail filename'
+elif printf '%s\n' "$out" | grep -Fq 'My Game'; then
+    fail 'counter wrapper echoed a spaced retail basename'
+elif printf '%s\n' "$out" | grep -Fq "$ioct_contain"; then
+    fail 'counter wrapper echoed a spaced retail path'
+fi
+
+# An invalid label and out-of-range frame counts are usage errors (status 2).
+status=0
+"$ioct_contain/tools/run-io-counter.sh" "$ioct_build" --label 'bad label' >/dev/null 2>&1 || status=$?
+[ "$status" -eq 2 ] || fail "counter wrapper did not refuse an invalid label with status 2 (status $status)"
+for frames_case in 0 10001 abc; do
+    status=0
+    "$ioct_contain/tools/run-io-counter.sh" "$ioct_build" --frames "$frames_case" >/dev/null 2>&1 || status=$?
+    [ "$status" -eq 2 ] ||
+        fail "counter wrapper did not refuse --frames $frames_case with status 2 (status $status)"
+done
+
+# The run mode refuses an oversize file before attempting to load it.
+oversize=$work/ioct-oversize.cpr
+dd if=/dev/zero of="$oversize" bs=524289 count=1 2>/dev/null
+if "$build_dir/io_counter_diagnostic" run "$oversize" 1 >/dev/null 2>&1; then
+    fail 'io_counter_diagnostic accepted a 524289-byte cartridge'
+fi
 
 # (a) the runner on the real build directory.
 if out=$("$source_root/tools/run-libretro-checks.sh" "$build_dir/libretro_diagnostic" \
