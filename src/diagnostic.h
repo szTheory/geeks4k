@@ -23,7 +23,29 @@ typedef struct {
  * binary enables it, so the production core pays one NULL test per access and
  * keeps no counter memory. The first-seen fields are machine values, not wall
  * clock, so the report is deterministic. */
-enum { GX4000_IO_COUNTER_PORTS = 256 }; /* keyed on port >> 8 */
+enum {
+    GX4000_IO_COUNTER_PORTS = 256,           /* keyed on port >> 8 */
+    GX4000_IO_COUNTER_CRTC_REGISTERS = 32,   /* select is value & 31 */
+    GX4000_IO_COUNTER_CRTC_READ_SOURCES = 8, /* select & 7 */
+    GX4000_IO_COUNTER_PPI_REGISTERS = 4,
+    GX4000_IO_COUNTER_PSG_KINDS = 5,   /* 0/1 inactive, 2 data, 3 select, 4 off */
+    GX4000_IO_COUNTER_GATE_KINDS = 4,  /* value >> 6 */
+    GX4000_IO_COUNTER_ASIC_PAGES = 4,  /* 0x4000-0x7FFF, 4 KiB each */
+    GX4000_IO_COUNTER_ASIC_REGISTERS = 1024, /* 0x6000-0x6FFF in 4-byte groups */
+    GX4000_IO_COUNTER_VALUES = 256,
+    GX4000_IO_COUNTER_AY_REGISTERS = 16,
+    GX4000_IO_COUNTER_DMA_KINDS = 4 /* line, active line, slot, load */
+};
+
+/* DMA bucket order and the AY bucket pair. */
+enum {
+    GX4000_DMA_LINE = 0,
+    GX4000_DMA_ACTIVE_LINE = 1,
+    GX4000_DMA_SLOT = 2,
+    GX4000_DMA_LOAD = 3
+};
+
+enum { GX4000_IO_AY_SELECT = 0, GX4000_IO_AY_DATA = 1 };
 
 typedef struct {
     uint32_t count;
@@ -43,12 +65,68 @@ typedef struct {
 typedef void (*gx4000_io_counter_emit)(void *context, const char *line);
 
 typedef struct {
+    gx4000_io_bucket port_read[GX4000_IO_COUNTER_PORTS];
     gx4000_io_bucket port_write[GX4000_IO_COUNTER_PORTS];
-    uint64_t total_port_write;
+    gx4000_io_bucket crtc_select[GX4000_IO_COUNTER_CRTC_REGISTERS];
+    gx4000_io_bucket crtc_write[GX4000_IO_COUNTER_CRTC_REGISTERS];
+    gx4000_io_bucket crtc_read[GX4000_IO_COUNTER_CRTC_READ_SOURCES];
+    gx4000_io_bucket ppi_read[GX4000_IO_COUNTER_PPI_REGISTERS];
+    gx4000_io_bucket ppi_write[GX4000_IO_COUNTER_PPI_REGISTERS];
+    gx4000_io_bucket psg_drive[GX4000_IO_COUNTER_PSG_KINDS];
+    gx4000_io_bucket gate_array[GX4000_IO_COUNTER_GATE_KINDS];
+    gx4000_io_bucket upper_bank;
+    gx4000_io_bucket asic_page_read[GX4000_IO_COUNTER_ASIC_PAGES];
+    gx4000_io_bucket asic_page_write[GX4000_IO_COUNTER_ASIC_PAGES];
+    gx4000_io_bucket asic_register_read[GX4000_IO_COUNTER_ASIC_REGISTERS];
+    gx4000_io_bucket asic_register_write[GX4000_IO_COUNTER_ASIC_REGISTERS];
+    gx4000_io_bucket r3[GX4000_IO_COUNTER_VALUES];
+    gx4000_io_bucket r8[GX4000_IO_COUNTER_VALUES];
+    gx4000_io_bucket r10[GX4000_IO_COUNTER_VALUES];
+    gx4000_io_bucket r11[GX4000_IO_COUNTER_VALUES];
+    gx4000_io_bucket ay_select[GX4000_IO_COUNTER_AY_REGISTERS];
+    gx4000_io_bucket ay_data[GX4000_IO_COUNTER_AY_REGISTERS];
+    gx4000_io_bucket dma[GX4000_IO_COUNTER_DMA_KINDS];
+    uint64_t total_port_read, total_port_write;
+    uint64_t total_crtc_select, total_crtc_write, total_crtc_read;
+    uint64_t total_ppi_read, total_ppi_write, total_psg_drive;
+    uint64_t total_gate_array, total_upper_bank;
+    uint64_t total_asic_read, total_asic_write;
+    uint64_t total_dma_line, total_dma_active_line, total_dma_slot, total_dma_load;
 } gx4000_io_counter;
 
+void gx4000_io_counter_port_read(gx4000_io_counter *counter, uint16_t port,
+                                 const gx4000_io_counter_context *context);
 void gx4000_io_counter_port_write(gx4000_io_counter *counter, uint16_t port,
                                   const gx4000_io_counter_context *context);
+void gx4000_io_counter_crtc_select(gx4000_io_counter *counter, uint8_t value,
+                                   const gx4000_io_counter_context *context);
+void gx4000_io_counter_crtc_write(gx4000_io_counter *counter, unsigned select,
+                                  uint8_t value,
+                                  const gx4000_io_counter_context *context);
+void gx4000_io_counter_crtc_read(gx4000_io_counter *counter, unsigned source,
+                                 const gx4000_io_counter_context *context);
+void gx4000_io_counter_ppi_read(gx4000_io_counter *counter, unsigned reg,
+                                const gx4000_io_counter_context *context);
+void gx4000_io_counter_ppi_write(gx4000_io_counter *counter, unsigned reg,
+                                 const gx4000_io_counter_context *context);
+void gx4000_io_counter_psg_drive(gx4000_io_counter *counter, unsigned kind,
+                                 const gx4000_io_counter_context *context);
+void gx4000_io_counter_gate_array(gx4000_io_counter *counter, uint8_t value,
+                                  const gx4000_io_counter_context *context);
+void gx4000_io_counter_upper_bank(gx4000_io_counter *counter,
+                                  const gx4000_io_counter_context *context);
+void gx4000_io_counter_asic_read(gx4000_io_counter *counter, uint16_t address,
+                                 const gx4000_io_counter_context *context);
+void gx4000_io_counter_asic_write(gx4000_io_counter *counter, uint16_t address,
+                                  const gx4000_io_counter_context *context);
+void gx4000_io_counter_value(gx4000_io_counter *counter, unsigned reg,
+                             uint8_t value,
+                             const gx4000_io_counter_context *context);
+void gx4000_io_counter_ay(gx4000_io_counter *counter, unsigned kind,
+                          unsigned index,
+                          const gx4000_io_counter_context *context);
+void gx4000_io_counter_dma(gx4000_io_counter *counter, unsigned kind,
+                           const gx4000_io_counter_context *context);
 void gx4000_io_counter_report(const gx4000_io_counter *counter, uint64_t ticks,
                               gx4000_io_counter_emit emit, void *emit_context);
 

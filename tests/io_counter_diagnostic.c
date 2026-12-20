@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-enum { CAPTURE_LINES = 64, CAPTURE_WIDTH = 192 };
+enum { CAPTURE_LINES = 64, CAPTURE_WIDTH = 384 };
 
 typedef struct {
     char line[CAPTURE_LINES][CAPTURE_WIDTH];
@@ -21,7 +21,13 @@ static void capture(void *context, const char *line)
 static void expect_lines(const line_capture *got, const char *const *expected,
                          size_t expected_count)
 {
-    CHECK(got->count == expected_count);
+    if (got->count != expected_count) {
+        fprintf(stderr, "got %zu lines, want %zu:\n", got->count,
+                expected_count);
+        for (size_t i = 0; i < got->count; ++i)
+            fprintf(stderr, "  got:  %s\n", got->line[i]);
+        exit(EXIT_FAILURE);
+    }
     for (size_t i = 0; i < expected_count; ++i) {
         if (strcmp(got->line[i], expected[i]) != 0) {
             fprintf(stderr, "line %zu:\n  got:  %s\n  want: %s\n", i,
@@ -84,14 +90,27 @@ static void self_check(void)
     line_capture first = {0};
     capture_report(machine, &first);
 
-    /* The single OUT at port 0x0000 increments port_write[0x00] once. The
-     * first-seen fields are machine values: the OUT runs at tick 36, after five
-     * released fetches (DI, LD BC, LD A, OUT and one more), on CRTC line 0
-     * (a 64-character line is 256 ticks) with RMR2 still 0. */
+    /* The single OUT at port 0x0000 increments port_write[0x00] once, and the
+     * same access matches three device branches independently: the upper bank
+     * (port bit 13 clear), PPI register 0 (port bit 11 clear, which drives the
+     * PSG with C >> 6 == 0) and CRTC select 0 (port bit 14 clear, register
+     * bits 0). The first-seen fields are machine values: the OUT runs at tick
+     * 36, after five released fetches, on CRTC line 0 (a 64-character line is
+     * 256 ticks) with RMR2 still 0.
+     *
+     * The reset CRTC registers make the HSYNC condition true every 16
+     * characters (R0 = R2 = 0), so the 512-tick window records 8 line starts
+     * even though the guest performs no DMA setup; the first is at tick 4
+     * before any fetch has been released. */
     static const char *const expected[] = {
         "IO-COUNTER format=1 enabled=1 ticks=512",
-        "IO-COUNTER totals port_write=1",
+        "IO-COUNTER totals port_read=0 port_write=1 crtc_select=1 crtc_write=0 crtc_read=0 ppi_read=0 ppi_write=1 psg_drive=1 gate_array=0 upper_bank=1 asic_read=0 asic_write=0 dma_line=8 dma_active_line=0 dma_slot=0 dma_load=0",
         "IO-COUNTER port write index=00 count=1 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=0 count=1 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER ppi write index=0 count=1 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER psg drive index=0 count=1 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER upper bank count=1 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER dma kind=line count=8 first_tick=4 first_fetch=0 first_line=0 first_map=00",
         "IO-COUNTER end"
     };
     expect_lines(&first, expected, sizeof(expected) / sizeof(expected[0]));
@@ -109,7 +128,7 @@ static void self_check(void)
     capture_report(machine, &after_reset);
     static const char *const reset_expected[] = {
         "IO-COUNTER format=1 enabled=1 ticks=0",
-        "IO-COUNTER totals port_write=0",
+        "IO-COUNTER totals port_read=0 port_write=0 crtc_select=0 crtc_write=0 crtc_read=0 ppi_read=0 ppi_write=0 psg_drive=0 gate_array=0 upper_bank=0 asic_read=0 asic_write=0 dma_line=0 dma_active_line=0 dma_slot=0 dma_load=0",
         "IO-COUNTER end"
     };
     expect_lines(&after_reset, reset_expected,
