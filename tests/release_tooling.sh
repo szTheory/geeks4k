@@ -236,6 +236,8 @@ expect_reject 'package stops naming the info file' 'does not name the archive me
 
 # shellcheck source=tools/cartridges.list
 . "$source_root/tools/cartridges.list"
+cartridge_count=0
+for cart in $cartridges; do cartridge_count=$((cartridge_count + 1)); done
 core_name=geeks4k_libretro.so
 
 # Stand-ins live in a temp bin placed first on PATH of child commands only.
@@ -306,7 +308,7 @@ fixture_dir() {
 # (a) the runner on the real build directory.
 if out=$("$source_root/tools/run-libretro-checks.sh" "$build_dir/libretro_diagnostic" \
         "$build_dir/$core_name" "$build_dir" 2>&1 >/dev/null) &&
-   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 9 cartridges$'; then
+   printf '%s\n' "$out" | tail -n 1 | grep -q "^libretro checks passed for $cartridge_count cartridges$"; then
     :
 else
     fail 'runner did not pass on the real build directory'
@@ -332,7 +334,7 @@ mkdir "$extra_tree"
 cp -R "$source_root/tools" "$extra_tree/tools"
 edit "$extra_tree/tools/cartridges.list" 's/^\(cartridges=".*\)"$/\1 libretro-extra.cpr"/'
 extra_names=$(. "$extra_tree/tools/cartridges.list"; set -- $cartridges; printf '%s last=%s' "$#" "$(eval "printf '%s' \"\${$#}\"")")
-[ "$extra_names" = '10 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
+[ "$extra_names" = "$((cartridge_count + 1)) last=libretro-extra.cpr" ] || fail "extra-name list shape wrong: $extra_names"
 fixture_dir "$work/runner-extra"
 printf 'dummy\n' >"$work/runner-extra/libretro-extra.cpr"
 status=0
