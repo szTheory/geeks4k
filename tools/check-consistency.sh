@@ -131,6 +131,7 @@ want 'CMake VERSION read' "$(exact_count "$f" 'file(STRINGS "${CMAKE_CURRENT_SOU
 want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSION')" 1
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
 want 'CMake crtc-read registration' "$(ere_count "$f" 'crtc-read')" 1
+want 'CMake vsync-edge case' "$(ere_count "$f" 'vsync-edge')" 1
 
 # --- Section: core info file -------------------------------------------------
 # The info file repeats what the core reports, so both sides are pinned.
