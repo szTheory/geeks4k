@@ -16,4 +16,8 @@ typedef struct {
 /* On success transfers one allocated cartridge to the caller. */
 gx4000_status cpr_parse(const void *data, size_t size, cpr_cartridge **out);
 
+/* FNV-1a-64 over every parsed bank in order, used as the save-state cartridge
+ * identity. The constants and byte order are fixed by the state format. */
+uint64_t cpr_digest(const cpr_cartridge *cart);
+
 #endif
