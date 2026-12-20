@@ -351,6 +351,25 @@ for sentence in 'None of this DMA interrupt behaviour was measured' 'None of thi
     'placement was not measured on hardware'; do
     norm README.md | grep -qF -- "$sentence" || fail "README.md does not say: $sentence"
 done
+# The reference-derived limits are additive to the unmeasured sentences above.
+# README and the guide each carry their own phrase, so neither can silently
+# lose it; the shared guide-and-notes `phrases` list above stays untouched.
+norm README.md | grep -qF -- 'reference-derived' ||
+    fail 'README.md does not say: reference-derived'
+norm "$guide" | grep -qF -- 'reference-derived' ||
+    fail 'docs/playtest.md does not say: reference-derived'
+# The 0.14.0 files predate these source changes, so refuse a sentence that
+# claims 0.14.0 contains them. The word must follow 0.14.0 in the same sentence
+# and introduce an affirmative object; the guide's negated "do not contain
+# either change" sentence and its "The bundle includes a core" line must not
+# match, and neither may.
+release_claim='0\.14\.0[^.]*(contains|includes)[^.]*(changes|either change|Phase 3[45]|CRTC|VSYNC)'
+for f in README.md "$guide"; do
+    [ -f "$f" ] || continue
+    if norm "$f" | grep -Eiq -- "$release_claim"; then
+        fail '0.14.0 release claim: README.md or docs/playtest.md claims 0.14.0 contains the changes'
+    fi
+done
 if [ -f "$notes" ] && [ -n "$version" ]; then
     version_statement "$notes" "This is geeks4k version $version_token_re\." \
         "This is geeks4k version $version." \
