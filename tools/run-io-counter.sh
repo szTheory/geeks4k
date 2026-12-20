@@ -72,6 +72,15 @@ if [ "$count" -eq 0 ]; then
     exit 1
 fi
 
+# Authored logs are $out/<name>.log and the retail log is $out/<label>.log, so
+# a label equal to an authored cartridge name would overwrite that evidence.
+for name in $cartridges; do
+    if [ "$label" = "$name" ]; then
+        printf 'invalid label: collides with an authored cartridge\n' >&2
+        exit 2
+    fi
+done
+
 diagnostic="$build/io_counter_diagnostic"
 if [ ! -x "$diagnostic" ]; then
     printf 'io_counter_diagnostic is missing from %s\n' "$build" >&2

@@ -457,6 +457,17 @@ fi
 status=0
 "$ioct_contain/tools/run-io-counter.sh" "$ioct_build" --label 'bad label' >/dev/null 2>&1 || status=$?
 [ "$status" -eq 2 ] || fail "counter wrapper did not refuse an invalid label with status 2 (status $status)"
+
+# A label equal to an authored cartridge name would overwrite that log, so it
+# is refused as a usage error before any run or LABEL is printed.
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/retail.cpr" --label libretro-av.cpr 2>&1) || status=$?
+if [ "$status" -ne 2 ]; then
+    fail "counter wrapper did not refuse an authored-name label with status 2 (status $status)"
+elif printf '%s\n' "$out" | grep -q '^LABEL '; then
+    fail 'counter wrapper wrote a LABEL for a label that collides with an authored log'
+fi
 for frames_case in 0 10001 abc; do
     status=0
     "$ioct_contain/tools/run-io-counter.sh" "$ioct_build" --frames "$frames_case" >/dev/null 2>&1 || status=$?
