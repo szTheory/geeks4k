@@ -430,6 +430,122 @@ static void fixture_a_check(void)
     gx4000_destroy(machine);
 }
 
+/* Fixture B: a DMA list in RAM, a whole-frame measurement window and a ready
+ * marker in RAM outside the ASIC window. STOP_ONLY gives the one-command
+ * mutation (STOP instead of LOAD then STOP). */
+enum { FIXTURE_B_MARKER = 0x9100 };
+
+static fixture fixture_b(bool stop_only)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    standard_sync(&code);
+    /* The ASIC DMA reads hw->ram directly, so the list must be written before
+     * map_asic maps 0x4000-0x7FFF to the ASIC. Two words are one command
+     * pair: a LOAD then a CONTROL with the STOP bit. */
+    if (stop_only) {
+        store_byte(&code, 0x4000, 0x20); /* CONTROL low: STOP */
+        store_byte(&code, 0x4001, 0x40); /* CONTROL high */
+    } else {
+        store_byte(&code, 0x4000, 0x0f); /* LOAD low  -> 0x080f */
+        store_byte(&code, 0x4001, 0x08); /* LOAD high: AY reg 8 = 15 */
+        store_byte(&code, 0x4002, 0x20); /* CONTROL low: STOP */
+        store_byte(&code, 0x4003, 0x40); /* CONTROL high */
+    }
+    map_asic(&code);
+    store_byte(&code, 0x6c00, 0x00); /* channel 0 address = 0x4000 */
+    store_byte(&code, 0x6c01, 0x40);
+    store_byte(&code, FIXTURE_B_MARKER, 0x5a); /* ready marker (RAM) */
+    store_byte(&code, 0x6c0f, 0x01);           /* enable channel 0 */
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+/* The window is exactly 312 x 64 CRTC clocks, so every full-frame window has
+ * 312 HSYNC starts. The two-command list is scheduled on one HSYNC and runs on
+ * the next dma_delay == 1 call, giving two slots and one LOAD; the one-command
+ * mutation gives one slot and no LOAD. */
+static void fixture_b_check(bool stop_only, unsigned expected_slots,
+                            unsigned expected_loads, unsigned expected_active)
+{
+    const fixture image = fixture_b(stop_only);
+    gx4000 *machine = gx4000_create();
+    CHECK(machine != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(machine));
+    CHECK(gx4000_load(machine, image.bytes, image.size) == GX4000_OK);
+    for (unsigned i = 0; i < 100000; ++i) {
+        if (gx4000_diagnostic_ram(machine, FIXTURE_B_MARKER) == 0x5a)
+            break;
+        CHECK(gx4000_advance(machine, 4));
+    }
+    CHECK(gx4000_diagnostic_ram(machine, FIXTURE_B_MARKER) == 0x5a);
+
+    /* Discard the setup writes so only the whole-frame DMA window is counted. */
+    gx4000_diagnostic_io_counter_reset(machine);
+    CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+    line_capture got = {0};
+    capture_report(machine, &got);
+    const char *totals = find_totals(&got);
+    CHECK(field(totals, "dma_line") == 312);
+    CHECK(field(totals, "dma_active_line") == expected_active);
+    CHECK(field(totals, "dma_slot") == expected_slots);
+    CHECK(field(totals, "dma_load") == expected_loads);
+    gx4000_destroy(machine);
+}
+
+/* Fixture C: execute from the ASIC tile page. Every M1 fetch there is an
+ * ASIC read by address, so the counter must exclude it and the port totals
+ * must stay unchanged. */
+static fixture fixture_c(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    map_asic(&code);
+    /* Tile bytes must be written after map_asic so they land in ASIC tiles;
+     * tile writes keep four bits, and 0x00 is NOP. */
+    for (unsigned i = 0; i < 16; ++i)
+        store_byte(&code, (uint16_t)(0x4000 + i), 0x00);
+    const size_t jump = append_jump(&code, 0xc3); /* JP 0x4000 */
+    patch_jump(&code, jump, 0x4000);
+    return wrap_cartridge(&code, 0);
+}
+
+static void fixture_c_check(void)
+{
+    const fixture image = fixture_c();
+    gx4000 *machine = gx4000_create();
+    CHECK(machine != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(machine));
+    CHECK(gx4000_load(machine, image.bytes, image.size) == GX4000_OK);
+    for (unsigned i = 0; i < 100000; ++i) {
+        const gx4000_fetch fetch = gx4000_diagnostic_fetch(machine);
+        if (fetch.address >= 0x4000 && fetch.address < 0x5000)
+            break;
+        CHECK(gx4000_advance(machine, 1));
+    }
+    const gx4000_fetch first_tile = gx4000_diagnostic_fetch(machine);
+    CHECK(first_tile.address >= 0x4000 && first_tile.address < 0x5000);
+
+    /* Discard the setup accesses; only the M1 stream from the tiles remains. */
+    gx4000_diagnostic_io_counter_reset(machine);
+    CHECK(gx4000_advance(machine, 1024));
+    line_capture got = {0};
+    capture_report(machine, &got);
+    const char *totals = find_totals(&got);
+    CHECK(field(totals, "asic_read") == 0);
+    CHECK(field(totals, "asic_write") == 0);
+    CHECK(field(totals, "port_read") == 0);
+    CHECK(field(totals, "port_write") == 0);
+    CHECK(bucket_count(&got, "IO-COUNTER asic page read index=0 ") == 0);
+
+    const gx4000_fetch last = gx4000_diagnostic_fetch(machine);
+    CHECK(last.address >= 0x4000 && last.address < 0x5000);
+    gx4000_destroy(machine);
+}
+
 static void self_check(void)
 {
     gx4000 *machine = gx4000_create();
@@ -502,6 +618,12 @@ static void self_check(void)
     gx4000_destroy(machine);
 
     fixture_a_check();
+
+    /* Fixture B: exact DMA counts and a list-length mutation. */
+    fixture_b_check(false, 2, 1, 2);
+    fixture_b_check(true, 1, 0, 1);
+    /* Fixture C: M1 fetches from ASIC tiles never enter the ASIC buckets. */
+    fixture_c_check();
 }
 
 int main(int argc, char **argv)
