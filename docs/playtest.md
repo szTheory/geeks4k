@@ -316,6 +316,14 @@ monitor roll and sync loss, and half-character HSYNC shifts.
 VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
 hardware.
 
+The source tree after 0.14.0 also reads the type-3 CRTC mux on BExx/BFxx and
+resynchronises the raster interrupt divider only on a VSYNC rising edge. Both
+are reference-derived from ACCC 1.11 and emulator sources and were not measured
+on hardware. The 0.14.0 files in this bundle do not contain either change.
+Dynamic CRTC Status 1/2 bits, R12 page bits in the video path, the Plus
+floating-bus default and an IN side effect on BCxx/BDxx are not modelled. The
+I/O/ASIC counter is a source-checkout diagnostic and is not in this bundle.
+
 The experimental build covers part of the stock console: a nominal PAL
 raster, a 768x272 picture with border, AY tones with noise and volume
 envelopes and gate array CPU wait states. Sound DMA runs all three channels in
