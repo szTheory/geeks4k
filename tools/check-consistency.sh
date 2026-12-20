@@ -132,6 +132,9 @@ want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSI
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
 want 'CMake crtc-read registration' "$(ere_count "$f" 'crtc-read')" 1
 want 'CMake vsync-edge case' "$(ere_count "$f" 'vsync-edge')" 1
+want 'CMake io-counter target' "$(ere_count "$f" 'add_executable\(io_counter_diagnostic')" 1
+want 'CMake io-counter self-check' "$(ere_count "$f" 'gx4000_io_counter COMMAND io_counter_diagnostic self-check')" 1
+want 'CMake io-counter machine source' "$(ere_count "$f" 'src/io_counter.c')" 1
 
 # --- Section: core info file -------------------------------------------------
 # The info file repeats what the core reports, so both sides are pinned.

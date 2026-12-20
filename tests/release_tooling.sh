@@ -100,6 +100,9 @@ expect_reject 'test two-number literal' 'tests/libretro_diagnostic.c quoted vers
 expect_reject 'cmake literal values' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/$version-dev/"'
 expect_reject 'cmake crtc-read registration deleted' 'CMake crtc-read registration: found 0, expected 1' 'edit CMakeLists.txt "/crtc-read/d"'
 expect_reject 'cmake vsync-edge case deleted' 'CMake vsync-edge case: found 0, expected 1' 'edit CMakeLists.txt "s/ vsync-edge//"'
+expect_reject 'cmake io-counter target deleted' 'CMake io-counter target: found 0, expected 1' 'edit CMakeLists.txt "/add_executable(io_counter_diagnostic/d"'
+expect_reject 'cmake io-counter self-check deleted' 'CMake io-counter self-check: found 0, expected 1' 'edit CMakeLists.txt "/gx4000_io_counter COMMAND io_counter_diagnostic self-check/d"'
+expect_reject 'cmake io-counter machine source removed' 'CMake io-counter machine source: found 0, expected 1' 'edit CMakeLists.txt "s/ src\/io_counter\.c//"'
 
 # ---- cartridge, guide, script and document sections ----
 
