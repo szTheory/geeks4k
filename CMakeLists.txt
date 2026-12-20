@@ -137,6 +137,9 @@ if(BUILD_TESTING)
         add_test(NAME gx4000_release_tooling
             COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_tooling.sh"
             "$<TARGET_FILE_DIR:geeks4k_libretro>")
+        # The mutation suite took 250 s on macOS arm64 and 714-772 s in a
+        # linux/amd64 container under Rosetta (Phase 33); 1200 s leaves margin
+        # for a loaded host.
         set_tests_properties(gx4000_release_tooling PROPERTIES TIMEOUT 1200)
         file(GENERATE OUTPUT "$<TARGET_FILE_DIR:geeks4k_libretro>/playtest-build.txt"
             CONTENT "geeks4k ${GEEKS4K_VERSION}

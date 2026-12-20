@@ -360,7 +360,7 @@ section() {
 for name in 768x272 177:136 'high tones are quieter'; do
     section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
         fail "$guide change list lacks: $name"
-    section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||
+    section "$notes" 'What changed since 0.12.0' | grep -qF -- "$name" ||
         fail "$notes change list lacks: $name"
 done
 
