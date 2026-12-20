@@ -8,7 +8,7 @@ the playtest archive.
 An experimental libretro core for Linux x86_64, bundled with authored
 cartridges only.
 
-## What changed since 0.12.0
+## What changed since 0.11.0
 
 - The picture is now a fixed 768x272 canvas with border, at aspect 177:136.
 - The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
