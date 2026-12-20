@@ -292,21 +292,24 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info *info, 
 
 size_t retro_serialize_size(void)
 {
-    return 0;
+    return GX4000_STATE_SIZE;
 }
 
 bool retro_serialize(void *data, size_t size)
 {
-    (void)data;
-    (void)size;
-    return false;
+    if (machine == NULL || data == NULL || size < (size_t)GX4000_STATE_SIZE)
+        return false;
+    return gx4000_save_state(machine, data, size) == GX4000_OK;
 }
 
 bool retro_unserialize(const void *data, size_t size)
 {
-    (void)data;
-    (void)size;
-    return false;
+    if (machine == NULL || data == NULL || size != (size_t)GX4000_STATE_SIZE)
+        return false;
+    if (gx4000_load_state(machine, data, size) != GX4000_OK)
+        return false;
+    memset(xrgb, 0, sizeof(xrgb));
+    return true;
 }
 
 void retro_cheat_reset(void)
