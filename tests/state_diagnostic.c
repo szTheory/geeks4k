@@ -171,6 +171,19 @@ static void round_trip(void)
     CHECK(counted->hw.psg.mix_stale);
     gx4000_destroy(counted);
 
+    /* The counter is excluded from the payload: two identical runs, one with
+     * the counter enabled and one without, serialize to the same bytes. */
+    gx4000 *plain = boot(&image);
+    gx4000 *counted2 = boot(&image);
+    CHECK(gx4000_diagnostic_io_counter_enable(counted2));
+    CHECK(gx4000_advance(plain, 4u * PAL_FRAME_TICKS));
+    CHECK(gx4000_advance(counted2, 4u * PAL_FRAME_TICKS));
+    CHECK(gx4000_save_state(plain, first, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(gx4000_save_state(counted2, second, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(memcmp(first, second, GX4000_STATE_SIZE) == 0);
+    gx4000_destroy(plain);
+    gx4000_destroy(counted2);
+
     /* The digest lives outside hw, so a reset cannot change it. */
     CHECK(gx4000_save_state(machine, first, GX4000_STATE_SIZE) == GX4000_OK);
     CHECK(gx4000_reset(machine));
