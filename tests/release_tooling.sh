@@ -103,6 +103,7 @@ expect_reject 'cmake vsync-edge case deleted' 'CMake vsync-edge case: found 0, e
 expect_reject 'cmake io-counter target deleted' 'CMake io-counter target: found 0, expected 1' 'edit CMakeLists.txt "/add_executable(io_counter_diagnostic/d"'
 expect_reject 'cmake io-counter self-check deleted' 'CMake io-counter self-check: found 0, expected 1' 'edit CMakeLists.txt "/gx4000_io_counter COMMAND io_counter_diagnostic self-check/d"'
 expect_reject 'cmake io-counter equivalence deleted' 'CMake io-counter equivalence: found 0, expected 1' 'edit CMakeLists.txt "/gx4000_io_counter_equivalence COMMAND io_counter_diagnostic equivalence/d"'
+expect_reject 'cmake io-counter boundaries deleted' 'CMake io-counter boundaries: found 0, expected 1' 'edit CMakeLists.txt "/gx4000_io_counter_boundaries COMMAND io_counter_diagnostic boundaries/d"'
 expect_reject 'cmake io-counter machine source removed' 'CMake io-counter machine source: found 0, expected 1' 'edit CMakeLists.txt "s/ src\/io_counter\.c//"'
 
 # ---- cartridge, guide, script and document sections ----

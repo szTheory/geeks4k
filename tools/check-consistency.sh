@@ -135,6 +135,7 @@ want 'CMake vsync-edge case' "$(ere_count "$f" 'vsync-edge')" 1
 want 'CMake io-counter target' "$(ere_count "$f" 'add_executable\(io_counter_diagnostic')" 1
 want 'CMake io-counter self-check' "$(ere_count "$f" 'gx4000_io_counter COMMAND io_counter_diagnostic self-check')" 1
 want 'CMake io-counter equivalence' "$(ere_count "$f" 'gx4000_io_counter_equivalence COMMAND io_counter_diagnostic equivalence')" 1
+want 'CMake io-counter boundaries' "$(ere_count "$f" 'gx4000_io_counter_boundaries COMMAND io_counter_diagnostic boundaries')" 1
 want 'CMake io-counter machine source' "$(ere_count "$f" 'src/io_counter.c')" 1
 
 # --- Section: core info file -------------------------------------------------
