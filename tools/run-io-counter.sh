@@ -85,10 +85,13 @@ for name in $cartridges; do
 done
 
 sha256_file() {
+    # Only a readable regular file is hashed; a digest tool prints the path on
+    # stderr for anything else, which must never reach the wrapper's output.
+    [ -f "$1" ] && [ -r "$1" ] || return 1
     if command -v sha256sum >/dev/null 2>&1; then
-        result=$(sha256sum "$1") || return 1
+        result=$(sha256sum "$1" 2>/dev/null) || return 1
     elif command -v shasum >/dev/null 2>&1; then
-        result=$(shasum -a 256 "$1") || return 1
+        result=$(shasum -a 256 "$1" 2>/dev/null) || return 1
     else
         printf 'io counter: sha256sum or shasum -a 256 is required\n' >&2
         return 1
@@ -149,6 +152,11 @@ else
                 *) reason=symlink-escape ;;
             esac
         fi
+    fi
+    # A contained path that is a directory or unreadable has no digest to
+    # record; refuse it with a neutral reason and never echo the path.
+    if [ -z "$reason" ] && { [ ! -f "$retail_path" ] || [ ! -r "$retail_path" ]; }; then
+        reason=not-readable
     fi
     if [ -n "$reason" ]; then
         printf 'RETAIL refused reason=%s\n' "$reason"

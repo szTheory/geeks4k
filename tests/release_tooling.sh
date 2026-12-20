@@ -408,6 +408,22 @@ fi
 [ ! -e "$ioct_contain/.local/io-counter/retail-1.log" ] ||
     fail 'counter wrapper wrote a log for a refused symlink escape'
 
+# A contained path that is a directory is refused with a neutral reason, and
+# neither the path nor the digest tool's stderr reaches the output.
+mkdir "$ioct_contain/.local/retail-dir.cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/retail-dir.cpr" --label dir-retail 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper treated a directory retail path as an error (status $status)"
+elif ! printf '%s\n' "$out" | grep -q '^RETAIL refused reason=not-readable$'; then
+    fail 'counter wrapper did not refuse a directory retail path with the neutral reason'
+elif printf '%s\n' "$out" | grep -Fq 'retail-dir'; then
+    fail 'counter wrapper echoed a directory retail path'
+fi
+[ ! -e "$ioct_contain/.local/io-counter/dir-retail.log" ] ||
+    fail 'counter wrapper wrote a log for a directory retail path'
+
 # A contained retail file produces a log and a LABEL with a 64-hex digest.
 cp "$build_dir/libretro-av.cpr" "$ioct_contain/.local/retail.cpr"
 status=0
