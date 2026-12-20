@@ -231,21 +231,38 @@ static const state_descriptor state_descriptors[] = {
 
 /* The table is the payload's single source of truth; Plan 02 reads it for the
  * diagnostic field lookup. The assertion keeps a truncating edit visible. */
-_Static_assert(sizeof(state_descriptors) / sizeof(state_descriptors[0]) > 0,
-               "state descriptor table is populated");
+#define STATE_DESCRIPTOR_COUNT \
+    (sizeof(state_descriptors) / sizeof(state_descriptors[0]))
+
+_Static_assert(STATE_DESCRIPTOR_COUNT > 0, "state descriptor table is populated");
 
 /* The payload ends at the farthest descriptor end. gx4000_state_size() reads
  * this so the table, not a second hand-maintained total, defines the size. */
 static size_t state_payload_bytes(void)
 {
     size_t end = 0;
-    for (size_t i = 0; i < sizeof(state_descriptors) / sizeof(state_descriptors[0]);
-         ++i) {
+    for (size_t i = 0; i < STATE_DESCRIPTOR_COUNT; ++i) {
         const size_t item = state_descriptors[i].offset + state_descriptors[i].size;
         if (item > end)
             end = item;
     }
     return end;
+}
+
+bool gx4000_diagnostic_state_field(const char *name, size_t *offset, size_t *size)
+{
+    if (name == NULL || offset == NULL || size == NULL)
+        return false;
+    for (size_t i = 0; i < STATE_DESCRIPTOR_COUNT; ++i) {
+        if (strcmp(state_descriptors[i].name, name) == 0) {
+            /* The table holds payload-relative offsets; the caller patches the
+             * whole state buffer, so add the envelope. */
+            *offset = STATE_HEADER_BYTES + state_descriptors[i].offset;
+            *size = state_descriptors[i].size;
+            return true;
+        }
+    }
+    return false;
 }
 
 /* Write one fetch entry, zeroing the tail beyond the live trace so a stale
@@ -728,6 +745,18 @@ static gx4000_status validate_fields(const gx4000_hardware *hw)
     return GX4000_OK;
 }
 
+/* Validate one untrusted payload into the scratch. The envelope (size, magic,
+ * version, payload size, CRC-32 and digest) is checked by gx4000_load_state
+ * before this runs; this function handles the fields only. It never mutates the
+ * live machine: read_payload fills the calloc'd scratch and validate_fields
+ * rejects. The live commit happens only after this returns GX4000_OK. */
+static gx4000_status parse_and_validate(const uint8_t *bytes,
+                                        gx4000_hardware *scratch)
+{
+    read_payload(bytes, scratch);
+    return validate_fields(scratch);
+}
+
 gx4000_status gx4000_save_state(const gx4000 *machine, void *buffer, size_t size)
 {
     if (machine == NULL || buffer == NULL || size < (size_t)GX4000_STATE_SIZE)
@@ -769,8 +798,8 @@ gx4000_status gx4000_load_state(gx4000 *machine, const void *buffer, size_t size
     gx4000_hardware *scratch = calloc(1, sizeof(*scratch));
     if (scratch == NULL)
         return GX4000_OUT_OF_MEMORY;
-    read_payload(bytes + STATE_HEADER_BYTES, scratch);
-    const gx4000_status status = validate_fields(scratch);
+    const gx4000_status status =
+        parse_and_validate(bytes + STATE_HEADER_BYTES, scratch);
     if (status != GX4000_OK) {
         free(scratch);
         return status;

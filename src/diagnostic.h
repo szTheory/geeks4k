@@ -137,6 +137,13 @@ void gx4000_diagnostic_io_counter_report(const gx4000 *machine,
                                          gx4000_io_counter_emit emit,
                                          void *context);
 
+/* The absolute wire offset (including the 24-byte header, so it indexes the
+ * whole state buffer) and the total wire size of a named saved-state
+ * descriptor. This is the state test's only field-location source, so a patch
+ * cannot drift from the serializer's table. Returns false for an unknown name
+ * or a NULL out-pointer. */
+bool gx4000_diagnostic_state_field(const char *name, size_t *offset, size_t *size);
+
 uint8_t gx4000_diagnostic_ram(const gx4000 *machine, uint16_t address);
 uint64_t gx4000_diagnostic_ticks(const gx4000 *machine);
 size_t gx4000_diagnostic_fetches(const gx4000 *machine, gx4000_fetch *out);

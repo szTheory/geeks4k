@@ -17,6 +17,7 @@ enum {
     STATE_PAYLOAD_SIZE_OFFSET = 12,
     STATE_DIGEST_OFFSET = 16,
     STATE_DIGEST_BYTES = 8,
+    STATE_HEADER_BYTES = 24,
     STATE_ENVELOPE_BYTES = 28,
     STATE_CRC_BYTES = 4,
     STATE_FORMAT_VERSION = 1,
@@ -49,6 +50,43 @@ static void expect_envelope(const uint8_t *state)
           (uint32_t)(GX4000_STATE_SIZE - STATE_ENVELOPE_BYTES));
     CHECK(be32(state + GX4000_STATE_SIZE - STATE_CRC_BYTES) ==
           crc32_test(state, GX4000_STATE_SIZE - STATE_CRC_BYTES));
+}
+
+static void put_be(uint8_t *out, unsigned width, uint64_t value)
+{
+    for (unsigned i = 0; i < width; ++i)
+        out[width - 1 - i] = (uint8_t)(value >> (8 * i));
+}
+
+/* Patch one wire field and recompute the trailing CRC with the test-local
+ * implementation, so a field check is exercised rather than masked by
+ * GX4000_STATE_CHECKSUM. The descriptor lookup supplies the field location. */
+static void patch_field(uint8_t *state, const char *name, unsigned element,
+                        size_t stride, size_t intra, unsigned width,
+                        uint64_t value)
+{
+    size_t offset = 0, size = 0;
+    CHECK(gx4000_diagnostic_state_field(name, &offset, &size));
+    const size_t at = offset + (size_t)element * stride + intra;
+    CHECK(at + width <= (size_t)GX4000_STATE_SIZE - STATE_CRC_BYTES);
+    put_be(state + at, width, value);
+    put_be(state + GX4000_STATE_SIZE - STATE_CRC_BYTES, 4,
+           crc32_test(state, GX4000_STATE_SIZE - STATE_CRC_BYTES));
+}
+
+/* A refused load must leave the machine byte-identical. */
+static void expect_refusal(gx4000 *machine, const uint8_t *state,
+                           gx4000_status expected)
+{
+    uint8_t *before = malloc(GX4000_STATE_SIZE);
+    uint8_t *after = malloc(GX4000_STATE_SIZE);
+    CHECK(before != NULL && after != NULL);
+    CHECK(gx4000_save_state(machine, before, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(gx4000_load_state(machine, state, GX4000_STATE_SIZE) == expected);
+    CHECK(gx4000_save_state(machine, after, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(memcmp(before, after, GX4000_STATE_SIZE) == 0);
+    free(before);
+    free(after);
 }
 
 /* A rich, deterministic machine: standard sync, palette, AY registers, a DMA
@@ -204,12 +242,53 @@ static void round_trip(void)
     gx4000_destroy(machine);
 }
 
+static void hostile(void)
+{
+    const fixture image = state_fixture();
+    gx4000 *machine = boot(&image);
+    CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+
+    uint8_t *valid = malloc(GX4000_STATE_SIZE);
+    uint8_t *patched = malloc(GX4000_STATE_SIZE);
+    CHECK(valid != NULL && patched != NULL);
+    CHECK(gx4000_save_state(machine, valid, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(gx4000_load_state(machine, valid, GX4000_STATE_SIZE) == GX4000_OK);
+
+    /* The descriptor lookup is the test's only field-location source. */
+    size_t offset = 0, size = 0;
+    CHECK(gx4000_diagnostic_state_field("z80.step", &offset, &size));
+    CHECK(size == 2);
+    CHECK(offset >= STATE_HEADER_BYTES);
+    CHECK(!gx4000_diagnostic_state_field("no.such.field", &offset, &size));
+    CHECK(!gx4000_diagnostic_state_field(NULL, &offset, &size));
+    CHECK(!gx4000_diagnostic_state_field("z80.step", NULL, &size));
+    CHECK(!gx4000_diagnostic_state_field("z80.step", &offset, NULL));
+
+    /* One memory-safety bound end to end: 1709 is outside the decoder's
+     * contiguous 0..1708 domain. The test-local CRC is recomputed so the
+     * checksum cannot mask the field check. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_field(patched, "z80.step", 0, 0, 0, 2, 1709);
+    expect_refusal(machine, patched, GX4000_STATE_FIELD);
+
+    /* The documented maximum itself is accepted. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_field(patched, "z80.step", 0, 0, 0, 2, 1708);
+    CHECK(gx4000_load_state(machine, patched, GX4000_STATE_SIZE) == GX4000_OK);
+
+    free(valid);
+    free(patched);
+    gx4000_destroy(machine);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "size-pin") == 0)
         size_pin();
     else if (argc == 2 && strcmp(argv[1], "round-trip") == 0)
         round_trip();
+    else if (argc == 2 && strcmp(argv[1], "hostile") == 0)
+        hostile();
     else
         CHECK(false);
     return EXIT_SUCCESS;
