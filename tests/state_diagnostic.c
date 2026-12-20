@@ -432,6 +432,144 @@ static fixture state_fixture_variant(void)
     return wrap_cartridge(&code, 0);
 }
 
+/* The fresh-machine oracle captures four frames of every published output and
+ * the whole deterministic tail. Buffers are heap-allocated: the four RGB frames
+ * alone are 2.5 MiB, far past a Windows stack. */
+enum { FRESH_FRAMES = 4, FRESH_PCM_CAPACITY = 4096, FRESH_RAM_BYTES = 65536 };
+
+typedef struct {
+    uint8_t *frames; /* [FRESH_FRAMES][GX4000_FRAME_BYTES] */
+    int16_t *pcm;    /* [FRESH_FRAMES][FRESH_PCM_CAPACITY] */
+    size_t pcm_count[FRESH_FRAMES];
+    uint64_t ticks;
+    uint8_t *ram;
+    z80_t cpu;
+    gx4000_dma_channel dma[GX4000_DMA_CHANNELS];
+    unsigned dma_delay;
+    uint8_t dma_enabled;
+    uint8_t dma_pending;
+    uint8_t dma_irq;
+    uint64_t frame_number;
+} fresh_capture;
+
+static void fresh_capture_init(fresh_capture *capture)
+{
+    capture->frames = malloc((size_t)FRESH_FRAMES * GX4000_FRAME_BYTES);
+    capture->pcm =
+        malloc((size_t)FRESH_FRAMES * FRESH_PCM_CAPACITY * sizeof(int16_t));
+    capture->ram = malloc(FRESH_RAM_BYTES);
+    CHECK(capture->frames != NULL && capture->pcm != NULL &&
+          capture->ram != NULL);
+}
+
+static void fresh_capture_free(fresh_capture *capture)
+{
+    free(capture->frames);
+    free(capture->pcm);
+    free(capture->ram);
+}
+
+/* Advance until a frame is published, then four times more, capturing each
+ * published frame's RGB and the PCM produced on the way to it. */
+static void fresh_capture_run(gx4000 *machine, fresh_capture *capture)
+{
+    const uint64_t start = machine->hw.crtc.frame_number;
+    for (unsigned frame = 0; frame < FRESH_FRAMES; ++frame) {
+        const uint64_t target = start + frame + 1;
+        size_t written = 0;
+        unsigned guard = 0;
+        while (machine->hw.crtc.frame_number < target) {
+            CHECK(++guard < 200000);
+            size_t chunk = 0;
+            CHECK(gx4000_advance_audio(
+                machine, 4,
+                capture->pcm + (size_t)frame * FRESH_PCM_CAPACITY + written,
+                FRESH_PCM_CAPACITY - written, &chunk));
+            written += chunk;
+            CHECK(written <= FRESH_PCM_CAPACITY);
+        }
+        capture->pcm_count[frame] = written;
+        gx4000_frame published;
+        CHECK(gx4000_get_frame(machine, &published));
+        memcpy(capture->frames + (size_t)frame * GX4000_FRAME_BYTES,
+               published.rgb, GX4000_FRAME_BYTES);
+    }
+    capture->ticks = machine->hw.ticks;
+    memcpy(capture->ram, machine->hw.ram, FRESH_RAM_BYTES);
+    capture->cpu = machine->hw.cpu;
+    memcpy(capture->dma, machine->hw.asic.dma, sizeof(capture->dma));
+    capture->dma_delay = machine->hw.asic.dma_delay;
+    capture->dma_enabled = machine->hw.asic.dma_enabled;
+    capture->dma_pending = machine->hw.asic.dma_pending;
+    capture->dma_irq = machine->hw.asic.dma_irq;
+    capture->frame_number = machine->hw.crtc.frame_number;
+}
+
+static void expect_same_cpu(const z80_t *expected, const z80_t *actual)
+{
+    CHECK(expected->step == actual->step);
+    CHECK(expected->addr == actual->addr);
+    CHECK(expected->dlatch == actual->dlatch);
+    CHECK(expected->opcode == actual->opcode);
+    CHECK(expected->hlx_idx == actual->hlx_idx);
+    CHECK(expected->prefix_active == actual->prefix_active);
+    CHECK(expected->pins == actual->pins);
+    CHECK(expected->int_bits == actual->int_bits);
+    CHECK(expected->pc == actual->pc);
+    CHECK(expected->af == actual->af);
+    CHECK(expected->bc == actual->bc);
+    CHECK(expected->de == actual->de);
+    CHECK(expected->hl == actual->hl);
+    CHECK(expected->ix == actual->ix);
+    CHECK(expected->iy == actual->iy);
+    CHECK(expected->wz == actual->wz);
+    CHECK(expected->sp == actual->sp);
+    CHECK(expected->ir == actual->ir);
+    CHECK(expected->af2 == actual->af2);
+    CHECK(expected->bc2 == actual->bc2);
+    CHECK(expected->de2 == actual->de2);
+    CHECK(expected->hl2 == actual->hl2);
+    CHECK(expected->im == actual->im);
+    CHECK(expected->iff1 == actual->iff1);
+    CHECK(expected->iff2 == actual->iff2);
+}
+
+/* Byte-exact, no tolerance: frame RGB, PCM, ticks, RAM, registers, DMA state
+ * and frame number. */
+static void expect_same_capture(const fresh_capture *expected,
+                                const fresh_capture *actual)
+{
+    CHECK(memcmp(expected->frames, actual->frames,
+                 (size_t)FRESH_FRAMES * GX4000_FRAME_BYTES) == 0);
+    for (unsigned frame = 0; frame < FRESH_FRAMES; ++frame) {
+        CHECK(expected->pcm_count[frame] == actual->pcm_count[frame]);
+        CHECK(memcmp(expected->pcm + (size_t)frame * FRESH_PCM_CAPACITY,
+                     actual->pcm + (size_t)frame * FRESH_PCM_CAPACITY,
+                     expected->pcm_count[frame] * sizeof(int16_t)) == 0);
+    }
+    CHECK(expected->ticks == actual->ticks);
+    CHECK(memcmp(expected->ram, actual->ram, FRESH_RAM_BYTES) == 0);
+    expect_same_cpu(&expected->cpu, &actual->cpu);
+    for (unsigned channel = 0; channel < GX4000_DMA_CHANNELS; ++channel) {
+        CHECK(expected->dma[channel].address == actual->dma[channel].address);
+        CHECK(expected->dma[channel].loop_address ==
+              actual->dma[channel].loop_address);
+        CHECK(expected->dma[channel].loops == actual->dma[channel].loops);
+        CHECK(expected->dma[channel].pause == actual->dma[channel].pause);
+        CHECK(expected->dma[channel].prescaler ==
+              actual->dma[channel].prescaler);
+        CHECK(expected->dma[channel].prescaler_count ==
+              actual->dma[channel].prescaler_count);
+        CHECK(expected->dma[channel].prescaler_written ==
+              actual->dma[channel].prescaler_written);
+    }
+    CHECK(expected->dma_delay == actual->dma_delay);
+    CHECK(expected->dma_enabled == actual->dma_enabled);
+    CHECK(expected->dma_pending == actual->dma_pending);
+    CHECK(expected->dma_irq == actual->dma_irq);
+    CHECK(expected->frame_number == actual->frame_number);
+}
+
 static void hostile(void)
 {
     const fixture image = state_fixture();
@@ -599,6 +737,76 @@ static void hostile(void)
     gx4000_destroy(machine);
 }
 
+/* Stop on the tick that publishes the next frame: a true frame boundary. */
+static void advance_to_frame_boundary(gx4000 *machine)
+{
+    const uint64_t start = machine->hw.crtc.frame_number;
+    unsigned guard = 0;
+    while (machine->hw.crtc.frame_number == start)
+        CHECK(gx4000_advance(machine, 1) && ++guard < 200000);
+}
+
+static void fresh(void)
+{
+    const fixture image = state_fixture();
+    gx4000 *control = boot(&image);
+    advance_to_frame_boundary(control);
+
+    uint8_t *saved = malloc(GX4000_STATE_SIZE);
+    CHECK(saved != NULL);
+    CHECK(gx4000_save_state(control, saved, GX4000_STATE_SIZE) == GX4000_OK);
+
+    fresh_capture *expected = malloc(sizeof(*expected));
+    CHECK(expected != NULL);
+    fresh_capture_init(expected);
+    fresh_capture_run(control, expected);
+    gx4000_destroy(control);
+
+    /* Restore into a fresh machine with the same cartridge bytes. */
+    gx4000 *restored = gx4000_create();
+    CHECK(restored != NULL);
+    CHECK(gx4000_load(restored, image.bytes, image.size) == GX4000_OK);
+    CHECK(gx4000_load_state(restored, saved, GX4000_STATE_SIZE) == GX4000_OK);
+    fresh_capture *actual = malloc(sizeof(*actual));
+    CHECK(actual != NULL);
+    fresh_capture_init(actual);
+    fresh_capture_run(restored, actual);
+    expect_same_capture(expected, actual);
+    gx4000_destroy(restored);
+
+    /* SAVE-07 idempotency: the same state restored again serializes
+     * byte-identically and produces the same four-frame run. */
+    gx4000 *again = gx4000_create();
+    CHECK(again != NULL);
+    CHECK(gx4000_load(again, image.bytes, image.size) == GX4000_OK);
+    CHECK(gx4000_load_state(again, saved, GX4000_STATE_SIZE) == GX4000_OK);
+    uint8_t *resaved = malloc(GX4000_STATE_SIZE);
+    CHECK(resaved != NULL);
+    CHECK(gx4000_save_state(again, resaved, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(memcmp(saved, resaved, GX4000_STATE_SIZE) == 0);
+    fresh_capture *second = malloc(sizeof(*second));
+    CHECK(second != NULL);
+    fresh_capture_init(second);
+    fresh_capture_run(again, second);
+    expect_same_capture(expected, second);
+    gx4000_destroy(again);
+
+    /* A state built from another cartridge is refused before any mutation. */
+    const fixture other_image = state_fixture_variant();
+    gx4000 *other = boot(&other_image);
+    expect_refusal(other, saved, GX4000_STATE_SIZE, GX4000_STATE_CARTRIDGE);
+    gx4000_destroy(other);
+
+    fresh_capture_free(expected);
+    fresh_capture_free(actual);
+    fresh_capture_free(second);
+    free(expected);
+    free(actual);
+    free(second);
+    free(saved);
+    free(resaved);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "size-pin") == 0)
@@ -607,6 +815,8 @@ int main(int argc, char **argv)
         round_trip();
     else if (argc == 2 && strcmp(argv[1], "hostile") == 0)
         hostile();
+    else if (argc == 2 && strcmp(argv[1], "fresh") == 0)
+        fresh();
     else
         CHECK(false);
     return EXIT_SUCCESS;
