@@ -528,10 +528,20 @@ static void retrace(gx4000_hardware *hw, unsigned row)
  * starts; R7 and R9 writes and the CRTC frame wrap then leave it alone; it ends
  * when a 4-bit count of its lines matches R3 bits 4-7, read live, so 0 means 16
  * and a width already passed wraps the count. This is documented CRTC
- * behaviour, not measured on hardware by this project. Returns true as a pulse
- * starts, which is what the raster interrupt counter resynchronises to. */
+ * behaviour, not measured on hardware by this project. Returns true only on a
+ * 0 -> 1 edge, which is what the raster interrupt counter resynchronises to: a
+ * pulse that ends and restarts on the same line still restarts its state, but
+ * it no longer re-arms the 52-line divider. The rising-edge-only resync is
+ * reference-derived (MAME and CPCEC restart the pulse but resync the gate array
+ * only on a level edge), not measured on hardware. ACCC 1.11 section 27.2 could
+ * be read as re-arming on the internal restart, but no reference implements
+ * that and the 26-line processing window makes it unlikely for a same-line
+ * width of at most 16. On the 0.14.0 source the same-line moved=32/r3=0x0E case
+ * raised its first raster interrupt at 309 instead of 293, and the width-8
+ * moved=31/r3=0x8E case at 301 instead of 293. */
 static bool clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
 {
+    const bool was_high = crtc->vsync;
     if (crtc->vsync) {
         crtc->vsync_count = (crtc->vsync_count + 1) & 15;
         if (crtc->vsync_count == crtc->reg[3] >> 4)
@@ -540,7 +550,7 @@ static bool clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
     if (!crtc->vsync && crtc->line == (crtc->reg[7] & 127) * character_height) {
         crtc->vsync = true;
         crtc->vsync_count = 0;
-        return true;
+        return !was_high;
     }
     return false;
 }

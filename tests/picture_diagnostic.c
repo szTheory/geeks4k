@@ -721,6 +721,56 @@ static void moved_vsync_irq_test(void)
     gx4000_destroy(machine);
 }
 
+/* Reference-derived rising-edge guard. A pulse that ends and restarts on one
+ * line keeps the level high, so the 52-line raster divider is not resynchronised.
+ * 0.14.0 baseline (measured on the 0.14.0 source): same-line moved=32/r3=0x0E
+ * raised its first line at 309 instead of 293; width-8 moved=31/r3=0x8E at 301
+ * instead of 293. The width-8 genuine restart (moved=32) is unchanged at 309 and
+ * is a control that the guard does not suppress a real 0->1 edge. ACCC 1.11
+ * section 27.2 could be read as re-arming on the internal restart; no reference
+ * implements that, and the 26-line processing window makes it unlikely for a
+ * same-line restart (width <= 16). Not measured on hardware. */
+static void moved_vsync_edge_case(timing t, uint8_t moved, const unsigned *lines)
+{
+    const fixture image = make_moved_vsync_cartridge(t, moved);
+    gx4000 *machine = boot(&image);
+    gx4000_frame frame;
+    uint64_t previous = wait_frame(machine, 2, &frame);
+    for (unsigned n = 3; n <= 5; ++n) {
+        const uint64_t tick = wait_frame(machine, n, &frame);
+        CHECK(tick - previous == 312 * PERIOD_TICKS);
+        expect_rectangle(&frame, (rectangle){64, 704, 39, 239});
+        previous = tick;
+    }
+    uint64_t asserted = gx4000_diagnostic_irq(machine).asserted;
+    for (unsigned i = 0; i < 12;) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, PERIOD_TICKS));
+        const gx4000_raster_irq irq = gx4000_diagnostic_irq(machine);
+        if (irq.asserted != asserted) {
+            asserted = irq.asserted;
+            CHECK(irq.line == lines[i++ % 6]);
+        }
+    }
+    gx4000_destroy(machine);
+}
+
+/* The two same-line cases are the failing cases on the 0.14.0 source; the
+ * genuine restart is the control that passes on both base and fixed. */
+static void vsync_edge_test(void)
+{
+    static const unsigned unshifted[] = {293, 33, 85, 137, 189, 241};
+    static const unsigned genuine[] = {309, 49, 101, 153, 205, 241};
+    timing t = standard;
+    t.r3 = 0x0e;
+    moved_vsync_edge_case(t, 31, unshifted);  /* control, same as moved_vsync_irq_test */
+    moved_vsync_edge_case(t, 32, unshifted);  /* same-line end-and-restart */
+    timing w = standard;
+    w.r3 = 0x8e;
+    moved_vsync_edge_case(w, 31, unshifted);  /* width-8 same-line */
+    moved_vsync_edge_case(w, 32, genuine);    /* genuine restart: unchanged */
+}
+
 /* A VSYNC pulse, once started, is counted to its width. */
 static void pulse_test(void)
 {
@@ -1104,6 +1154,8 @@ int main(int argc, char **argv)
         late_arming_test();
     else if (strcmp(argv[1], "legacy-ink") == 0)
         legacy_ink_test();
+    else if (strcmp(argv[1], "vsync-edge") == 0)
+        vsync_edge_test();
     else
         CHECK(false);
     return EXIT_SUCCESS;
