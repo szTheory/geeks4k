@@ -19,6 +19,46 @@ typedef struct {
     unsigned character;
 } gx4000_raster_irq;
 
+/* I/O/ASIC access counter. It is off by default: only the diagnostic test
+ * binary enables it, so the production core pays one NULL test per access and
+ * keeps no counter memory. The first-seen fields are machine values, not wall
+ * clock, so the report is deterministic. */
+enum { GX4000_IO_COUNTER_PORTS = 256 }; /* keyed on port >> 8 */
+
+typedef struct {
+    uint32_t count;
+    uint64_t first_tick;
+    uint32_t first_fetch;
+    uint32_t first_line;
+    uint8_t first_map;
+} gx4000_io_bucket;
+
+typedef struct {
+    uint64_t tick;
+    unsigned fetch;
+    unsigned line;
+    uint8_t map;
+} gx4000_io_counter_context;
+
+typedef void (*gx4000_io_counter_emit)(void *context, const char *line);
+
+typedef struct {
+    gx4000_io_bucket port_write[GX4000_IO_COUNTER_PORTS];
+    uint64_t total_port_write;
+} gx4000_io_counter;
+
+void gx4000_io_counter_port_write(gx4000_io_counter *counter, uint16_t port,
+                                  const gx4000_io_counter_context *context);
+void gx4000_io_counter_report(const gx4000_io_counter *counter, uint64_t ticks,
+                              gx4000_io_counter_emit emit, void *emit_context);
+
+bool gx4000_diagnostic_io_counter_enable(gx4000 *machine);
+void gx4000_diagnostic_io_counter_disable(gx4000 *machine);
+void gx4000_diagnostic_io_counter_reset(gx4000 *machine);
+void gx4000_diagnostic_io_counter_report(const gx4000 *machine,
+                                         gx4000_io_counter_emit emit,
+                                         void *context);
+
 uint8_t gx4000_diagnostic_ram(const gx4000 *machine, uint16_t address);
 uint64_t gx4000_diagnostic_ticks(const gx4000 *machine);
 size_t gx4000_diagnostic_fetches(const gx4000 *machine, gx4000_fetch *out);

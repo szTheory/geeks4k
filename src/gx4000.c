@@ -136,6 +136,7 @@ typedef struct {
     size_t fetched;
     gx4000_fetch trace[GX4000_TRACE_LENGTH];
     gx4000_raster_irq raster_irq;
+    gx4000_io_counter *io_counter; /* NULL unless the diagnostic enabled it. */
 } gx4000_hardware;
 
 struct gx4000 {
@@ -152,6 +153,7 @@ void gx4000_destroy(gx4000 *machine)
 {
     if (machine == NULL)
         return;
+    free(machine->hw.io_counter);
     free(machine->cart);
     free(machine);
 }
@@ -161,10 +163,16 @@ bool gx4000_reset(gx4000 *machine)
     if (machine->cart == NULL)
         return false;
     gx4000_hardware *hw = &machine->hw;
+    /* The counter pointer is a field in the block below, so preserve it across
+     * the memset: a reset keeps the counter enabled and restarts its counts. */
+    gx4000_io_counter *io_counter = hw->io_counter;
     /* The memset zeroes mix_sum, interval_ticks, mix and mix_stale with the
      * rest. Zero mix is the correct cached value for all-zero registers
      * because level[0] is 0. */
     memset(hw, 0, sizeof(*hw));
+    hw->io_counter = io_counter;
+    if (io_counter != NULL)
+        memset(io_counter, 0, sizeof(*io_counter));
     hw->lower_rom = true;
     hw->upper_rom = true;
     hw->upper_bank = 1;
@@ -358,6 +366,13 @@ static uint8_t port_read(const gx4000_hardware *hw, uint16_t port)
 
 static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
 {
+    gx4000_io_counter *counter = hw->io_counter;
+    if (counter != NULL) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        gx4000_io_counter_port_write(counter, port, &context);
+    }
     if ((port & 0xc000) == 0x4000)
         gate_array_write(hw, value);
     if ((port & 0x2000) == 0)
@@ -852,6 +867,44 @@ bool gx4000_get_frame(const gx4000 *machine, gx4000_frame *out)
         GX4000_RGB_STRIDE, crtc->frame_number
     };
     return true;
+}
+
+bool gx4000_diagnostic_io_counter_enable(gx4000 *machine)
+{
+    gx4000_io_counter *counter = machine->hw.io_counter;
+    if (counter == NULL) {
+        counter = calloc(1, sizeof(*counter));
+        if (counter == NULL)
+            return false;
+        machine->hw.io_counter = counter;
+    } else {
+        memset(counter, 0, sizeof(*counter));
+    }
+    return true;
+}
+
+void gx4000_diagnostic_io_counter_disable(gx4000 *machine)
+{
+    free(machine->hw.io_counter);
+    machine->hw.io_counter = NULL;
+}
+
+void gx4000_diagnostic_io_counter_reset(gx4000 *machine)
+{
+    if (machine->hw.io_counter != NULL)
+        memset(machine->hw.io_counter, 0, sizeof(*machine->hw.io_counter));
+}
+
+void gx4000_diagnostic_io_counter_report(const gx4000 *machine,
+                                         gx4000_io_counter_emit emit,
+                                         void *context)
+{
+    if (machine->hw.io_counter == NULL) {
+        emit(context, "IO-COUNTER format=1 enabled=0");
+        return;
+    }
+    gx4000_io_counter_report(machine->hw.io_counter, machine->hw.ticks, emit,
+                             context);
 }
 
 uint8_t gx4000_diagnostic_ram(const gx4000 *machine, uint16_t address)
