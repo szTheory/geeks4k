@@ -142,7 +142,7 @@ static const state_descriptor state_descriptors[] = {
     {"machine.pen", 75, 1, 1, 1, STATE_U8, 0, 16},
     {"machine.irq_scanlines", 76, 1, 1, 1, STATE_U8, 0, 51},
     {"machine.irq_vsync_delay", 77, 1, 1, 1, STATE_U8, 0, 2},
-    {"machine.pad", 78, 1, 2, 1, STATE_U8, 0, 0x3f},
+    {"machine.pad", 78, 2, 2, 1, STATE_U8, 0, 0x3f},
     {"machine.pause", 80, 1, 1, 1, STATE_U8, 0, 1},
     {"machine.fetch_pending", 81, 1, 1, 1, STATE_U8, 0, 1},
     {"machine.pending.tick", 82, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
