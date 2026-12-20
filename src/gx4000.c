@@ -388,7 +388,9 @@ static uint8_t port_read(const gx4000_hardware *hw, uint16_t port)
             hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
         };
         gx4000_io_counter_port_read(counter, port, &context);
-        if ((port & 0x4000) == 0) {
+        /* Mirror the decode below: bit 11 clear hands the access to the PPI,
+         * so a CRTC read is counted only when the PPI branch does not win. */
+        if ((port & 0x0800) != 0 && (port & 0x4000) == 0) {
             const unsigned r1r0 = (port >> 8) & 3;
             if (r1r0 == 2 || r1r0 == 3) /* &BExx and &BFxx both read select */
                 gx4000_io_counter_crtc_read(counter, hw->crtc.select & 7,

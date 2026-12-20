@@ -557,6 +557,43 @@ static void fixture_c_check(void)
     gx4000_destroy(machine);
 }
 
+/* Fixture E: read a port whose high byte's low two bits are 2/3 but whose bit
+ * 11 is clear. The decode performs a PPI register read, so the counter must
+ * record ppi_read and never crtc_read. The old predicate counted both, which
+ * broke the reconciliation invariant; this fixture proves the fix. */
+static fixture fixture_e(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    read_port(&code, 0x02, FIXTURE_A_DEST + 0); /* LD BC,&0200; IN A,(C) */
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static void fixture_e_check(void)
+{
+    const fixture image = fixture_e();
+    gx4000 *machine = gx4000_create();
+    CHECK(machine != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(machine));
+    CHECK(gx4000_load(machine, image.bytes, image.size) == GX4000_OK);
+    run_until_halt(machine);
+    line_capture got = {0};
+    capture_report(machine, &got);
+    const char *totals = find_totals(&got);
+    /* One IN A,(C) on port 0x0200: bit 11 is clear, so this is PPI register 2
+     * and the CRTC decode never runs. */
+    CHECK(field(totals, "port_read") == 1);
+    CHECK(field(totals, "ppi_read") == 1);
+    CHECK(field(totals, "crtc_read") == 0);
+    CHECK(bucket_count(&got, "IO-COUNTER ppi read index=2 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER crtc read index=0 ") == 0);
+    check_reconciliation(&got);
+    gx4000_destroy(machine);
+}
+
 /* Fixture D: Fixture A plus Fixture B's DMA list and channel setup, with one
  * final halt. The DMA list must be written to RAM before map_asic; nothing is
  * appended after Fixture A's halt. */
@@ -968,6 +1005,8 @@ static void self_check(void)
     fixture_b_check(true, 1, 0, 1);
     /* Fixture C: M1 fetches from ASIC tiles never enter the ASIC buckets. */
     fixture_c_check();
+    /* Fixture E: a PPI-wins read must not also count as a CRTC read. */
+    fixture_e_check();
 }
 
 int main(int argc, char **argv)
