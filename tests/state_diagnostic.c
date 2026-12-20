@@ -852,18 +852,27 @@ static void omit(void)
     CHECK(omitted != NULL && control != NULL);
 
     /* The descriptor count and names come from the serializer's table. */
-    CHECK(gx4000_diagnostic_state_field_count() > 0);
+    const size_t count = gx4000_diagnostic_state_field_count();
+    CHECK(count > 0);
     CHECK(strcmp(gx4000_diagnostic_state_field_name(0), "z80.step") == 0);
-    CHECK(gx4000_diagnostic_state_field_name(
-              gx4000_diagnostic_state_field_count()) == NULL);
+    CHECK(gx4000_diagnostic_state_field_name(count) == NULL);
     /* An unknown name is refused and leaves the hook cleared. */
     CHECK(gx4000_diagnostic_state_omit(NULL));
     CHECK(!gx4000_diagnostic_state_omit("no.such.field"));
 
-    expect_omitted_range(machine, "z80.step", omitted, control);
+    /* Every descriptor is proven written: omitting it leaves the sentinel in
+     * its exact range, and the control save differs. A control that equals the
+     * sentinel would make the check vacuous, so expect_omitted_range exits
+     * loudly instead of passing. */
+    for (size_t i = 0; i < count; ++i) {
+        const char *name = gx4000_diagnostic_state_field_name(i);
+        CHECK(name != NULL);
+        expect_omitted_range(machine, name, omitted, control);
+    }
 
-    /* The omitted step is 0x5A5A, past the decoder's 1708 bound, so a restore
-     * into a fresh same-cartridge machine is refused. */
+    /* The omitted z80.step is 0x5A5A, past the decoder's 1708 bound, so a
+     * restore into a fresh same-cartridge machine is refused. */
+    expect_omitted_range(machine, "z80.step", omitted, control);
     gx4000 *fresh = gx4000_create();
     CHECK(fresh != NULL);
     CHECK(gx4000_load(fresh, image.bytes, image.size) == GX4000_OK);
@@ -871,6 +880,26 @@ static void omit(void)
           GX4000_STATE_FIELD);
     gx4000_destroy(fresh);
 
+    /* SAVE-08 idempotence: save, restore into a fresh machine, save again is
+     * byte-identical for the full state. */
+    CHECK(gx4000_diagnostic_state_omit(NULL));
+    uint8_t *first = malloc(GX4000_STATE_SIZE);
+    uint8_t *second = malloc(GX4000_STATE_SIZE);
+    CHECK(first != NULL && second != NULL);
+    gx4000 *idem = boot(&image);
+    CHECK(gx4000_advance(idem, 4u * PAL_FRAME_TICKS));
+    CHECK(gx4000_save_state(idem, first, GX4000_STATE_SIZE) == GX4000_OK);
+    gx4000 *restored = gx4000_create();
+    CHECK(restored != NULL);
+    CHECK(gx4000_load(restored, image.bytes, image.size) == GX4000_OK);
+    CHECK(gx4000_load_state(restored, first, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(gx4000_save_state(restored, second, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(memcmp(first, second, GX4000_STATE_SIZE) == 0);
+    gx4000_destroy(restored);
+    gx4000_destroy(idem);
+
+    free(first);
+    free(second);
     free(omitted);
     free(control);
     gx4000_destroy(machine);
