@@ -1,8 +1,18 @@
+/* mkdtemp and rmdir are POSIX. Strict C11 hides them, so opt into the host
+ * interface explicitly: _DARWIN_C_SOURCE on macOS, _DEFAULT_SOURCE on glibc. */
+#if defined(__APPLE__)
+#define _DARWIN_C_SOURCE 1
+#else
+#define _DEFAULT_SOURCE 1
+#endif
+
+#include "cpr.h"
 #include "diagnostic.h"
 #include "fixture.h"
 
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 enum { CAPTURE_LINES = 64, CAPTURE_WIDTH = 384 };
 
@@ -700,6 +710,182 @@ static void overhead(void)
            sizeof(gx4000_io_counter), ratio);
 }
 
+/* The wrapper and this binary share the same 1-10000 frame bound, so the
+ * product frames * PAL_FRAME_TICKS cannot overflow. */
+enum { RUN_MIN_FRAMES = 1, RUN_MAX_FRAMES = 10000 };
+
+static bool parse_frames(const char *text, uint32_t *out)
+{
+    if (text == NULL || *text == '\0')
+        return false;
+    uint32_t value = 0;
+    for (const char *at = text; *at != '\0'; ++at) {
+        if (*at < '0' || *at > '9')
+            return false;
+        value = value * 10 + (uint32_t)(*at - '0');
+        if (value > RUN_MAX_FRAMES)
+            return false;
+    }
+    if (value < RUN_MIN_FRAMES)
+        return false;
+    *out = value;
+    return true;
+}
+
+/* Read a whole CPR for the run mode. read_fixture caps at FIXTURE_CAPACITY
+ * (32768) and CHECKs the size, while a retail CPR can use all 32 x 16 KiB
+ * banks. This reader refuses a zero-size file or one beyond the format's
+ * maximum, then reads it in full. */
+static bool read_cpr_file(const char *path, uint8_t **out, size_t *size_out)
+{
+    FILE *file = fopen(path, "rb");
+    if (file == NULL)
+        return false;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return false;
+    }
+    const long length = ftell(file);
+    if (length <= 0 || (unsigned long)length > CPR_BANK_SIZE * CPR_BANK_COUNT ||
+        fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return false;
+    }
+    uint8_t *bytes = malloc((size_t)length);
+    if (bytes == NULL) {
+        fclose(file);
+        return false;
+    }
+    if (fread(bytes, 1, (size_t)length, file) != (size_t)length) {
+        free(bytes);
+        fclose(file);
+        return false;
+    }
+    fclose(file);
+    *out = bytes;
+    *size_out = (size_t)length;
+    return true;
+}
+
+static void print_line(void *context, const char *line)
+{
+    (void)context;
+    printf("%s\n", line);
+}
+
+/* run <cpr-path> <frames>: advance a real cartridge for a fixed count and print
+ * only the deterministic report. */
+static void run_mode(const char *path, const char *frames_text)
+{
+    uint32_t frames = 0;
+    if (!parse_frames(frames_text, &frames)) {
+        fprintf(stderr, "io_counter_diagnostic: invalid frame count\n");
+        exit(EXIT_FAILURE);
+    }
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    if (!read_cpr_file(path, &bytes, &size)) {
+        fprintf(stderr, "io_counter_diagnostic: cannot read the cartridge\n");
+        exit(EXIT_FAILURE);
+    }
+    gx4000 *machine = gx4000_create();
+    CHECK(machine != NULL);
+    /* Enable before load so the load reset preserves the counter. */
+    CHECK(gx4000_diagnostic_io_counter_enable(machine));
+    const gx4000_status status = gx4000_load(machine, bytes, size);
+    free(bytes);
+    if (status != GX4000_OK) {
+        gx4000_destroy(machine);
+        fprintf(stderr, "io_counter_diagnostic: cartridge load failed\n");
+        exit(EXIT_FAILURE);
+    }
+    CHECK(gx4000_advance(machine, frames * (uint32_t)PAL_FRAME_TICKS));
+    gx4000_diagnostic_io_counter_report(machine, print_line, NULL);
+    gx4000_destroy(machine);
+}
+
+/* A three-chunk RIFF/Ams! container whose file is exactly 49152 bytes:
+ * 12 header + 3 x (8 chunk header + 16372 payload). It is larger than
+ * FIXTURE_CAPACITY, which is the boundary under test. */
+enum { THREE_BANK_FILE_SIZE = 49152, THREE_BANK_PAYLOAD = 16372 };
+
+static void write_three_bank_cpr(const char *path)
+{
+    uint8_t *bytes = calloc(1, THREE_BANK_FILE_SIZE);
+    CHECK(bytes != NULL);
+    memcpy(bytes, "RIFF", 4);
+    put_little32(bytes + 4, (uint32_t)(THREE_BANK_FILE_SIZE - 8));
+    memcpy(bytes + 8, "Ams!", 4);
+    size_t at = 12;
+    for (unsigned bank = 0; bank < 3; ++bank) {
+        bytes[at] = 'c';
+        bytes[at + 1] = 'b';
+        bytes[at + 2] = (uint8_t)('0' + bank / 10);
+        bytes[at + 3] = (uint8_t)('0' + bank % 10);
+        put_little32(bytes + at + 4, THREE_BANK_PAYLOAD);
+        at += 8 + THREE_BANK_PAYLOAD;
+    }
+    CHECK(at == THREE_BANK_FILE_SIZE);
+    FILE *file = fopen(path, "wb");
+    CHECK(file != NULL);
+    CHECK(fwrite(bytes, 1, THREE_BANK_FILE_SIZE, file) == THREE_BANK_FILE_SIZE);
+    CHECK(fclose(file) == 0);
+    free(bytes);
+}
+
+static void write_filled_file(const char *path, size_t size)
+{
+    FILE *file = fopen(path, "wb");
+    CHECK(file != NULL);
+    uint8_t block[4096] = {0};
+    size_t remaining = size;
+    while (remaining > 0) {
+        const size_t chunk = remaining < sizeof(block) ? remaining : sizeof(block);
+        CHECK(fwrite(block, 1, chunk, file) == chunk);
+        remaining -= chunk;
+    }
+    CHECK(fclose(file) == 0);
+}
+
+/* Call the shared validator and size-aware reader directly, so the run-mode
+ * boundaries are exercised even though a 10000-frame run is too slow to pin. */
+static void boundaries(void)
+{
+    uint32_t frames = 0;
+    CHECK(parse_frames("1", &frames) && frames == 1);
+    CHECK(parse_frames("10000", &frames) && frames == 10000);
+    CHECK(!parse_frames("abc", &frames));
+    CHECK(!parse_frames("0", &frames));
+    CHECK(!parse_frames("10001", &frames));
+    CHECK(!parse_frames("", &frames));
+
+    char directory[] = "/tmp/geeks4k-io-counter.XXXXXX";
+    CHECK(mkdtemp(directory) != NULL);
+    char small[512];
+    char large[512];
+    char empty[512];
+    snprintf(small, sizeof(small), "%s/three-bank.cpr", directory);
+    snprintf(large, sizeof(large), "%s/oversize.cpr", directory);
+    snprintf(empty, sizeof(empty), "%s/empty.cpr", directory);
+    write_three_bank_cpr(small);
+    write_filled_file(large, CPR_BANK_SIZE * CPR_BANK_COUNT + 1);
+    write_filled_file(empty, 0);
+
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    CHECK(read_cpr_file(small, &bytes, &size));
+    CHECK(size == THREE_BANK_FILE_SIZE);
+    free(bytes);
+    bytes = NULL;
+    CHECK(!read_cpr_file(large, &bytes, &size));
+    CHECK(!read_cpr_file(empty, &bytes, &size));
+
+    remove(small);
+    remove(large);
+    remove(empty);
+    rmdir(directory);
+}
+
 static void self_check(void)
 {
     /* The allocation cap is exercised by a test that runs, not only by the
@@ -786,13 +972,16 @@ static void self_check(void)
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 2);
-    if (strcmp(argv[1], "self-check") == 0)
+    if (argc == 2 && strcmp(argv[1], "self-check") == 0)
         self_check();
-    else if (strcmp(argv[1], "equivalence") == 0)
+    else if (argc == 2 && strcmp(argv[1], "equivalence") == 0)
         equivalence();
-    else if (strcmp(argv[1], "overhead") == 0)
+    else if (argc == 2 && strcmp(argv[1], "overhead") == 0)
         overhead();
+    else if (argc == 2 && strcmp(argv[1], "boundaries") == 0)
+        boundaries();
+    else if (argc == 4 && strcmp(argv[1], "run") == 0)
+        run_mode(argv[2], argv[3]);
     else
         CHECK(false);
     return EXIT_SUCCESS;
