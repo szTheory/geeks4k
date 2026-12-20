@@ -130,6 +130,7 @@ want 'CMake GEEKS4K_VERSION= lines' "$(ere_count "$f" 'GEEKS4K_VERSION=')" 2
 want 'CMake VERSION read' "$(exact_count "$f" 'file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" GEEKS4K_VERSION LIMIT_COUNT 1)')" 1
 want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSION')" 1
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
+want 'CMake crtc-read registration' "$(ere_count "$f" 'crtc-read')" 1
 
 # --- Section: core info file -------------------------------------------------
 # The info file repeats what the core reports, so both sides are pinned.

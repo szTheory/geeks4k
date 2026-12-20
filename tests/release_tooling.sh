@@ -98,6 +98,7 @@ expect_reject 'cmake definitions deleted' 'CMake geeks4k_libretro definition: fo
 expect_reject 'core suffixed literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version-dev\",/"'
 expect_reject 'test two-number literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"9.1\")/"'
 expect_reject 'cmake literal values' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/$version-dev/"'
+expect_reject 'cmake crtc-read registration deleted' 'CMake crtc-read registration: found 0, expected 1' 'edit CMakeLists.txt "/crtc-read/d"'
 
 # ---- cartridge, guide, script and document sections ----
 
