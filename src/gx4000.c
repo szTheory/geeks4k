@@ -315,10 +315,44 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
     return 0xff;
 }
 
+/* Type-3 (AMS40489) CRTC read mux. The low three bits of the selected
+ * register choose one of eight sources, so every five-bit register number
+ * aliases into this table: R4/R20 read R12, R0/R8 read R16, R2/R10 read
+ * Status 1, R3/R11 read Status 2, R6/R14 read R14 and R7/R31 read R15.
+ * ACCC 1.11 section 21.2.3 (p. 247) and Kevin Thacker's Plus notes agree.
+ * R12 keeps all eight bits: bits 7-6 are display page bits on CRTC 3/4
+ * (ACCC 1.11 section 20.5, p. 245). R14 is six-bit; R13, R15 and R17 are
+ * eight-bit. R16/R17 are the light-pen latches and read zero because this
+ * core models no light pen. Status 1 bit 6 is always 1; Status 2 bit 4 is
+ * always 1 and bit 6 always 0 (ACCC 1.11 section 21.3.4); their dynamic bits
+ * are not modelled in this slice. The 0xFF returned for other ports is a
+ * current limitation, not hardware truth. R12 video paging, the Plus
+ * floating-bus default and the BCxx/BDxx read side effect are out of scope.
+ * Reference-derived, not measured on hardware. */
+static uint8_t crtc_read(const gx4000_hardware *hw)
+{
+    const gx4000_crtc *crtc = &hw->crtc;
+    switch (crtc->select & 7) {
+    case 0: return 0;                    /* R16 light pen high */
+    case 1: return 0;                    /* R17 light pen low */
+    case 2: return 0x40;                 /* R10 Status 1: bit 6 always 1 */
+    case 3: return 0x10;                 /* R11 Status 2: bit 4 always 1 */
+    case 4: return crtc->reg[12];        /* R12 display start high, page bits kept */
+    case 5: return crtc->reg[13];        /* R13 display start low */
+    case 6: return crtc->reg[14] & 0x3f; /* R14 cursor high, bits 7-6 read 0 */
+    default: return crtc->reg[15];       /* R15 cursor low */
+    }
+}
+
 static uint8_t port_read(const gx4000_hardware *hw, uint16_t port)
 {
     if ((port & 0x0800) == 0)
         return ppi_read(hw, (port >> 8) & 3);
+    if ((port & 0x4000) == 0) {
+        const unsigned r1r0 = (port >> 8) & 3;
+        if (r1r0 == 2 || r1r0 == 3) /* &BExx and &BFxx both read the select */
+            return crtc_read(hw);
+    }
     return 0xff;
 }
 

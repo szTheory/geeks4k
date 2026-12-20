@@ -23,7 +23,8 @@ enum {
     FRESH_PALETTE = 0x9006,
     UNMAPPED_RAM = 0x9007,
     REMAPPED_PALETTE = 0x9008,
-    INTERRUPT_COUNT = 0x9009
+    INTERRUPT_COUNT = 0x9009,
+    CRTC_READBACK = 0x9200
 };
 
 #define AY_CAPTURE_SAMPLES \
@@ -1963,6 +1964,45 @@ static void asic_test(void)
     gx4000_destroy(machine);
 }
 
+/* Emit a read of &BExx/&BFxx without re-selecting a register, so the read
+ * observes whatever the guest's last select left latched. */
+static void read_port(fixture *code, uint8_t high_port, uint16_t destination)
+{
+    const uint8_t instructions[] = {
+        0x01, 0x00, high_port,        /* LD BC,&Bx00 */
+        0xed, 0x78,                   /* IN A,(C) */
+        0x32, (uint8_t)destination, (uint8_t)(destination >> 8)
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+static fixture make_crtc_read_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    crtc_write(&code, 12, 0xc5);
+    read_port(&code, 0xbf, CRTC_READBACK + 0);
+    read_port(&code, 0xbe, CRTC_READBACK + 1);
+    store_byte(&code, CRTC_READBACK + 2, 0x5a);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static void crtc_read_test(void)
+{
+    const fixture image = make_crtc_read_cartridge();
+    gx4000 *machine = boot(&image);
+    while (gx4000_diagnostic_ram(machine, CRTC_READBACK + 2) != 0x5a) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+    }
+    CHECK(gx4000_diagnostic_ram(machine, CRTC_READBACK + 0) == 0xc5);
+    CHECK(gx4000_diagnostic_ram(machine, CRTC_READBACK + 1) == 0xc5);
+    gx4000_destroy(machine);
+}
+
 static void legacy_irq_test(void)
 {
     const fixture image = make_asic_cartridge(0, false);
@@ -2516,6 +2556,8 @@ int main(int argc, char **argv)
         asic_test();
     else if (strcmp(argv[1], "legacy-irq") == 0)
         legacy_irq_test();
+    else if (strcmp(argv[1], "crtc-read") == 0)
+        crtc_read_test();
     else if (strcmp(argv[1], "rom-select") == 0)
         rom_select_native_test(NULL);
     else if (strcmp(argv[1], "spectrum") == 0)
