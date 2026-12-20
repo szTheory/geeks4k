@@ -2,6 +2,7 @@
 #include "fixture.h"
 
 #include <string.h>
+#include <time.h>
 
 enum { CAPTURE_LINES = 64, CAPTURE_WIDTH = 384 };
 
@@ -546,8 +547,165 @@ static void fixture_c_check(void)
     gx4000_destroy(machine);
 }
 
+/* Fixture D: Fixture A plus Fixture B's DMA list and channel setup, with one
+ * final halt. The DMA list must be written to RAM before map_asic; nothing is
+ * appended after Fixture A's halt. */
+static fixture equivalence_fixture(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    standard_sync(&code);
+    /* R1 and R6 must both be nonzero for the core to arm the CRTC and publish
+     * a frame; without them gx4000_get_frame never returns one and the frame
+     * half of the equivalence comparison cannot run. */
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    store_byte(&code, 0x4000, 0x0f);
+    store_byte(&code, 0x4001, 0x08);
+    store_byte(&code, 0x4002, 0x20);
+    store_byte(&code, 0x4003, 0x40);
+    out_byte(&code, 0x00, 0x00);
+    out_byte(&code, 0x7f, 0xb8);
+    out_byte(&code, 0xdf, 0x00);
+    out_byte(&code, 0xf4, 0x55);
+    out_byte(&code, 0xf5, 0x00);
+    out_byte(&code, 0xf7, 0x82);
+    out_byte(&code, 0xf4, 0x08);
+    out_byte(&code, 0xf6, 0xc0);
+    out_byte(&code, 0xf4, 0x0f);
+    out_byte(&code, 0xf6, 0x80);
+    out_byte(&code, 0xf6, 0x00);
+    out_byte(&code, 0xf7, 0x88);
+    out_byte(&code, 0xf4, 0x00);
+    out_byte(&code, 0xf7, 0x92);
+    out_byte(&code, 0xf6, 0xc0);
+    out_byte(&code, 0xbc, 0x03);
+    out_byte(&code, 0xbd, 0x8e);
+    out_byte(&code, 0xbc, 0x08);
+    out_byte(&code, 0xbd, 0xaa);
+    out_byte(&code, 0xbe, 0x00);
+    read_port(&code, 0xf4, FIXTURE_A_DEST + 0);
+    read_port(&code, 0xf5, FIXTURE_A_DEST + 1);
+    read_port(&code, 0xbe, FIXTURE_A_DEST + 2);
+    read_port(&code, 0xbf, FIXTURE_A_DEST + 3);
+    read_port(&code, 0xbc, FIXTURE_A_DEST + 4);
+    map_asic(&code);
+    copy_byte(&code, 0x4000, FIXTURE_A_DEST + 5);
+    copy_byte(&code, 0x6000, FIXTURE_A_DEST + 6);
+    store_byte(&code, 0x6804, 0x00);
+    copy_byte(&code, 0x7000, FIXTURE_A_DEST + 7);
+    copy_byte(&code, 0x7ffe, FIXTURE_A_DEST + 8);
+    const uint8_t high_key[] = {0x01, 0xff, 0xf4, 0x3e, 0x00, 0xed, 0x79};
+    append(&code, high_key, sizeof(high_key));
+    /* Fixture B's channel setup, then the single final halt. */
+    store_byte(&code, 0x6c00, 0x00);
+    store_byte(&code, 0x6c01, 0x40);
+    store_byte(&code, 0x6c0f, 0x01);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+typedef struct {
+    uint64_t ticks;
+    size_t fetches;
+    gx4000_fetch trace[GX4000_TRACE_LENGTH];
+    uint8_t ram[65536];
+    bool has_frame;
+    uint64_t frame_number;
+    uint8_t *frame;
+} machine_snapshot;
+
+/* Copy the observable machine state. The frame pointer is borrowed until the
+ * next machine call, so copy it here before anything else advances. */
+static void snapshot(gx4000 *machine, machine_snapshot *out)
+{
+    out->ticks = gx4000_diagnostic_ticks(machine);
+    out->fetches = gx4000_diagnostic_fetches(machine, out->trace);
+    for (unsigned i = 0; i < 65536; ++i)
+        out->ram[i] = gx4000_diagnostic_ram(machine, (uint16_t)i);
+    gx4000_frame frame;
+    out->has_frame = gx4000_get_frame(machine, &frame);
+    out->frame_number = out->has_frame ? frame.number : 0;
+    out->frame = NULL;
+    if (out->has_frame) {
+        const size_t bytes = (size_t)GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT;
+        out->frame = malloc(bytes);
+        CHECK(out->frame != NULL);
+        memcpy(out->frame, frame.rgb, bytes);
+    }
+}
+
+/* Trace-on/off equivalence: ticks, the 16-entry fetch trace, all 65,536 RAM
+ * bytes and the frame number plus all 626,688 frame bytes must match. */
+static void equivalence(void)
+{
+    const fixture image = equivalence_fixture();
+    machine_snapshot off = {0};
+    machine_snapshot on = {0};
+
+    gx4000 *a = gx4000_create();
+    CHECK(a != NULL);
+    CHECK(gx4000_load(a, image.bytes, image.size) == GX4000_OK);
+    CHECK(gx4000_advance(a, 4u * PAL_FRAME_TICKS));
+    snapshot(a, &off);
+    gx4000_destroy(a);
+
+    gx4000 *b = gx4000_create();
+    CHECK(b != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(b));
+    CHECK(gx4000_load(b, image.bytes, image.size) == GX4000_OK);
+    CHECK(gx4000_advance(b, 4u * PAL_FRAME_TICKS));
+    snapshot(b, &on);
+    gx4000_destroy(b);
+
+    CHECK(off.ticks == on.ticks);
+    CHECK(off.ticks == (uint64_t)4 * PAL_FRAME_TICKS);
+    CHECK(off.fetches == on.fetches);
+    CHECK(memcmp(off.trace, on.trace,
+                 off.fetches * sizeof(off.trace[0])) == 0);
+    CHECK(memcmp(off.ram, on.ram, sizeof(off.ram)) == 0);
+    CHECK(off.has_frame && on.has_frame);
+    CHECK(off.frame_number == on.frame_number);
+    CHECK(memcmp(off.frame, on.frame,
+                 (size_t)GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT) == 0);
+    free(off.frame);
+    free(on.frame);
+}
+
+/* Non-gating CPU-time measurement: four frames with the counter off and on. */
+static double measure_cpu_seconds(bool enabled, const fixture *image)
+{
+    const clock_t start = clock();
+    gx4000 *machine = gx4000_create();
+    CHECK(machine != NULL);
+    if (enabled)
+        CHECK(gx4000_diagnostic_io_counter_enable(machine));
+    CHECK(gx4000_load(machine, image->bytes, image->size) == GX4000_OK);
+    CHECK(gx4000_advance(machine, 4u * PAL_FRAME_TICKS));
+    gx4000_destroy(machine);
+    return (double)(clock() - start) / CLOCKS_PER_SEC;
+}
+
+static void overhead(void)
+{
+    const fixture image = equivalence_fixture();
+    (void)measure_cpu_seconds(false, &image); /* warm both paths once */
+    (void)measure_cpu_seconds(true, &image);
+    const double off = measure_cpu_seconds(false, &image);
+    const double on = measure_cpu_seconds(true, &image);
+    const double ratio = off > 0.0 ? on / off : 0.0;
+    printf("IO-COUNTER overhead format=1 size=%zu ratio=%.3f\n",
+           sizeof(gx4000_io_counter), ratio);
+}
+
 static void self_check(void)
 {
+    /* The allocation cap is exercised by a test that runs, not only by the
+     * unregistered overhead mode. */
+    CHECK(sizeof(gx4000_io_counter) <= 262144);
+
     gx4000 *machine = gx4000_create();
     CHECK(machine != NULL);
 
@@ -631,6 +789,10 @@ int main(int argc, char **argv)
     CHECK(argc == 2);
     if (strcmp(argv[1], "self-check") == 0)
         self_check();
+    else if (strcmp(argv[1], "equivalence") == 0)
+        equivalence();
+    else if (strcmp(argv[1], "overhead") == 0)
+        overhead();
     else
         CHECK(false);
     return EXIT_SUCCESS;
