@@ -45,7 +45,10 @@ enum {
     SCROLL_STAGE = 0x3000,
     SCROLL_RUNS = 76,
     SPLIT_RUNS = 14,
-    PICTURE_RUNS = 8
+    PICTURE_RUNS = 8,
+    STATE_RUNS = 2,
+    STATE_PCM_CAPACITY = 1024,
+    STATE_XRGB_INTERVALS = 8
 };
 
 static uint64_t monotonic_ns(void)
@@ -74,6 +77,8 @@ typedef struct {
     void (*run)(void);
     void (*reset)(void);
     size_t (*serialize_size)(void);
+    bool (*serialize)(void *, size_t);
+    bool (*unserialize)(const void *, size_t);
 } retro_core;
 
 typedef struct {
@@ -92,6 +97,8 @@ typedef struct {
     uint64_t video_timestamp_ns;
     const int16_t *expected_pcm;
     size_t expected_frames;
+    int16_t *capture_pcm;
+    size_t capture_capacity;
 } frontend;
 
 static frontend host;
@@ -146,6 +153,10 @@ static void observe_sample(int16_t left, int16_t right)
     if (host.expected_pcm != NULL) {
         CHECK(host.audio_frames < host.expected_frames);
         CHECK(left == host.expected_pcm[host.audio_frames]);
+    }
+    if (host.capture_pcm != NULL) {
+        CHECK(host.audio_frames < host.capture_capacity);
+        host.capture_pcm[host.audio_frames] = left;
     }
     if (left != 0 && host.last_sample != 0 && (left < 0) != (host.last_sample < 0))
         ++host.changes;
@@ -548,6 +559,160 @@ static void test_audio(const retro_core *core, const char *path, unsigned runs)
     gx4000_destroy(native);
 }
 
+/* The captured video and PCM of one post-save run. Buffers are heap-allocated:
+ * two XRGB frames alone are 1.7 MiB, past a Windows stack. */
+typedef struct {
+    uint32_t *video; /* [STATE_RUNS][WIDTH * HEIGHT] */
+    int16_t *pcm;    /* [STATE_RUNS][STATE_PCM_CAPACITY] */
+    size_t pcm_count[STATE_RUNS];
+} state_capture;
+
+static void state_capture_init(state_capture *capture)
+{
+    capture->video = malloc((size_t)STATE_RUNS * WIDTH * HEIGHT * sizeof(uint32_t));
+    capture->pcm = malloc((size_t)STATE_RUNS * STATE_PCM_CAPACITY * sizeof(int16_t));
+    CHECK(capture->video != NULL && capture->pcm != NULL);
+}
+
+static void state_capture_free(state_capture *capture)
+{
+    free(capture->video);
+    free(capture->pcm);
+}
+
+static void state_capture_run(const retro_core *core, state_capture *capture)
+{
+    for (unsigned interval = 0; interval < STATE_RUNS; ++interval) {
+        host.capture_pcm = capture->pcm + (size_t)interval * STATE_PCM_CAPACITY;
+        host.capture_capacity = STATE_PCM_CAPACITY;
+        reset_observations();
+        core->run();
+        CHECK(host.polls == 1 && host.video_calls == 1);
+        CHECK(host.audio_frames == 958 || host.audio_frames == 959);
+        capture->pcm_count[interval] = host.audio_frames;
+        memcpy(capture->video + (size_t)interval * WIDTH * HEIGHT, host.pixels,
+               sizeof(host.pixels));
+    }
+    host.capture_pcm = NULL;
+    host.capture_capacity = 0;
+}
+
+static void expect_same_state_run(const state_capture *expected,
+                                  const state_capture *actual)
+{
+    CHECK(memcmp(expected->video, actual->video,
+                 (size_t)STATE_RUNS * WIDTH * HEIGHT * sizeof(uint32_t)) == 0);
+    for (unsigned interval = 0; interval < STATE_RUNS; ++interval) {
+        CHECK(expected->pcm_count[interval] == actual->pcm_count[interval]);
+        CHECK(memcmp(expected->pcm + (size_t)interval * STATE_PCM_CAPACITY,
+                     actual->pcm + (size_t)interval * STATE_PCM_CAPACITY,
+                     expected->pcm_count[interval] * sizeof(int16_t)) == 0);
+    }
+}
+
+static bool any_pixel_set(void)
+{
+    for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; ++i)
+        if (host.pixels[i] != 0)
+            return true;
+    return false;
+}
+
+/* The libretro callback contract: a constant size, the refusals, a byte-exact
+ * round trip across save and restore, restore idempotence, and a cleared
+ * presentation cache after a tick-0 restore. The fixture's VSYNC position is
+ * past the 312-line frame, so its first published frame is the monitor's
+ * forced retrace beyond one 79,872-tick interval. */
+static void test_state(const retro_core *core, const char *path)
+{
+    CHECK(load_file(core, path));
+    CHECK(core->serialize_size() == (size_t)GX4000_STATE_SIZE);
+    CHECK(core->serialize_size() == (size_t)GX4000_STATE_SIZE);
+    run(core, 3);
+
+    uint8_t *saved = malloc(GX4000_STATE_SIZE);
+    uint8_t *exact = malloc(GX4000_STATE_SIZE);
+    uint8_t *larger = malloc((size_t)GX4000_STATE_SIZE + 1);
+    uint8_t *corrupt = malloc(GX4000_STATE_SIZE);
+    uint8_t *tick_zero = malloc(GX4000_STATE_SIZE);
+    CHECK(saved != NULL && exact != NULL && larger != NULL && corrupt != NULL &&
+          tick_zero != NULL);
+
+    /* NULL, short and zero-length saves are refused. */
+    CHECK(!core->serialize(NULL, GX4000_STATE_SIZE));
+    CHECK(!core->serialize(saved, GX4000_STATE_SIZE - 1));
+    CHECK(!core->serialize(saved, 0));
+
+    /* An exact save is repeatable; a larger buffer is accepted, writes exactly
+     * the constant and leaves the extra byte untouched. */
+    CHECK(core->serialize(saved, GX4000_STATE_SIZE));
+    CHECK(core->serialize(exact, GX4000_STATE_SIZE));
+    CHECK(memcmp(saved, exact, GX4000_STATE_SIZE) == 0);
+    memset(larger, 0, (size_t)GX4000_STATE_SIZE + 1);
+    larger[GX4000_STATE_SIZE] = 0xA5;
+    CHECK(core->serialize(larger, (size_t)GX4000_STATE_SIZE + 1));
+    CHECK(memcmp(larger, saved, GX4000_STATE_SIZE) == 0);
+    CHECK(larger[GX4000_STATE_SIZE] == 0xA5);
+
+    /* Save, restore, rerun and a second restore produce byte-identical video
+     * and PCM. */
+    state_capture *expected = malloc(sizeof(*expected));
+    state_capture *actual = malloc(sizeof(*actual));
+    CHECK(expected != NULL && actual != NULL);
+    state_capture_init(expected);
+    state_capture_init(actual);
+    state_capture_run(core, expected);
+
+    CHECK(core->unserialize(saved, GX4000_STATE_SIZE));
+    state_capture_run(core, actual);
+    expect_same_state_run(expected, actual);
+
+    CHECK(core->unserialize(saved, GX4000_STATE_SIZE));
+    state_capture_run(core, actual);
+    expect_same_state_run(expected, actual);
+
+    /* NULL, wrong-size and corrupted states are refused. */
+    CHECK(!core->unserialize(NULL, GX4000_STATE_SIZE));
+    CHECK(!core->unserialize(saved, GX4000_STATE_SIZE - 1));
+    CHECK(!core->unserialize(saved, (size_t)GX4000_STATE_SIZE + 1));
+    memcpy(corrupt, saved, GX4000_STATE_SIZE);
+    corrupt[28] ^= 0xff;
+    CHECK(!core->unserialize(corrupt, GX4000_STATE_SIZE));
+
+    /* With no cartridge loaded both calls fail and the size stays constant. */
+    core->unload_game();
+    CHECK(!core->serialize(saved, GX4000_STATE_SIZE));
+    CHECK(!core->unserialize(saved, GX4000_STATE_SIZE));
+    CHECK(core->serialize_size() == (size_t)GX4000_STATE_SIZE);
+
+    /* A tick-0 restore must clear the presentation cache: run until a frame is
+     * visible, restore the state saved before the first retrace, run one
+     * interval, and the submitted buffer is all zero. */
+    CHECK(load_file(core, path));
+    CHECK(core->serialize(tick_zero, GX4000_STATE_SIZE));
+    bool populated = false;
+    for (unsigned interval = 0; interval < STATE_XRGB_INTERVALS && !populated;
+         ++interval) {
+        run(core, 1);
+        populated = any_pixel_set();
+    }
+    CHECK(populated);
+    CHECK(core->unserialize(tick_zero, GX4000_STATE_SIZE));
+    run(core, 1);
+    CHECK(!any_pixel_set());
+
+    core->unload_game();
+    state_capture_free(expected);
+    state_capture_free(actual);
+    free(expected);
+    free(actual);
+    free(saved);
+    free(exact);
+    free(larger);
+    free(corrupt);
+    free(tick_zero);
+}
+
 /* Compare each host frame with the native frame for the same ticks. */
 static void test_screen_split(const retro_core *core, const char *path, unsigned runs)
 {
@@ -689,12 +854,13 @@ int main(int argc, char **argv)
     const bool is_picture = argc == 4 && strcmp(argv[1], "--picture") == 0;
     const bool is_scroll = argc == 4 && strcmp(argv[1], "--scroll") == 0;
     const bool is_dma_irq = argc == 4 && strcmp(argv[1], "--dma-irq") == 0;
+    const bool is_state = argc == 4 && strcmp(argv[1], "--state") == 0;
     CHECK(is_timing || argc == 4);
     const char *mode = is_timing ? argv[2] : NULL;
     CHECK(!is_timing || strcmp(mode, "paced") == 0 || strcmp(mode, "unpaced") == 0);
     const char *core_path = is_timing ? argv[3] : argv[1];
     if (is_ay || is_dma || is_dma_list || is_dma_channels || is_split || is_scroll ||
-        is_dma_irq || is_picture)
+        is_dma_irq || is_picture || is_state)
         core_path = argv[2];
     void *module = dlopen(core_path, RTLD_LOCAL | RTLD_NOW);
     if (module == NULL) {
@@ -727,18 +893,20 @@ int main(int argc, char **argv)
     BIND(run);
     BIND(reset);
     BIND(serialize_size);
+    BIND(serialize);
+    BIND(unserialize);
 #undef BIND
 
     static const char *const other_symbols[] = {
-        "retro_load_game_special", "retro_serialize", "retro_unserialize",
-        "retro_cheat_reset", "retro_cheat_set", "retro_get_memory_data", "retro_get_memory_size"
+        "retro_load_game_special", "retro_cheat_reset", "retro_cheat_set",
+        "retro_get_memory_data", "retro_get_memory_size"
     };
     for (size_t i = 0; i < sizeof(other_symbols) / sizeof(*other_symbols); ++i)
         CHECK(dlsym(module, other_symbols[i]) != NULL);
 
     CHECK(core.api_version() == RETRO_API_VERSION);
     CHECK(core.get_region() == RETRO_REGION_PAL);
-    CHECK(core.serialize_size() == 0);
+    CHECK(core.serialize_size() == (size_t)GX4000_STATE_SIZE);
     struct retro_system_info info;
     core.get_system_info(&info);
     CHECK(info.library_version != NULL && strcmp(info.library_version, GEEKS4K_VERSION) == 0);
@@ -777,6 +945,10 @@ int main(int argc, char **argv)
         test_dma_irq(&core, argv[3]);
         core.deinit();
         puts("authored ASIC DMA interrupt log verified through libretro");
+    } else if (is_state) {
+        test_state(&core, argv[3]);
+        core.deinit();
+        puts("libretro save and restore callbacks round-trip video, PCM and xrgb");
     } else if (is_scroll) {
         test_scroll(&core, argv[3]);
         core.deinit();

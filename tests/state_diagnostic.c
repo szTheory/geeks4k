@@ -1158,9 +1158,36 @@ static void omit(void)
     gx4000_destroy(machine);
 }
 
+/* A standard-sync picture with R7 raised past the 312-line frame, so no VSYNC
+ * falls inside it and the first published frame is the monitor's forced
+ * retrace beyond one retro_run of 79,872 ticks. Pen 0 is white, so a published
+ * frame is nonzero and the xrgb clear is observable. */
+static fixture late_retrace_fixture(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    standard_sync(&code);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    crtc_write(&code, 7, 40);
+    out_byte(&code, 0x7f, 0x4f); /* pen 0 ink 15 */
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static void emit_state(const char *path)
+{
+    const fixture image = late_retrace_fixture();
+    emit(&image, path);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc == 2 && strcmp(argv[1], "size-pin") == 0)
+    if (argc == 3 && strcmp(argv[1], "emit-state") == 0)
+        emit_state(argv[2]);
+    else if (argc == 2 && strcmp(argv[1], "size-pin") == 0)
         size_pin();
     else if (argc == 2 && strcmp(argv[1], "round-trip") == 0)
         round_trip();
