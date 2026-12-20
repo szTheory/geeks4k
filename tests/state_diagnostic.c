@@ -807,6 +807,259 @@ static void fresh(void)
     free(resaved);
 }
 
+/* The eleven SAVE-06 predicates. Each is reached by advancing one tick at a
+ * time, saved, restored into a fresh same-cartridge machine, compared as a
+ * serialized state, then advanced to the next published frame and compared
+ * again by RGB and PCM. The comparison is never a raw hw memcmp: psg.mix_stale
+ * is intentionally set by a restore. */
+enum {
+    MID_TICK_BOUND = 200000, /* a bit more than two PAL frames */
+    MID_PCM_CAPACITY = 4096,
+    MID_VISIBLE_ROW_BYTES = 48 * 16 * 3
+};
+
+/* A standard-sync picture with the ASIC unlocked, a split on compare line 1 and
+ * DMA channel 0 running a LOAD then an interrupt command from RAM. */
+static fixture mid_fixture(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    standard_sync(&code);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    out_byte(&code, 0x7f, 0x4f); /* pen 0 ink 15 */
+    out_byte(&code, 0x7f, 0x13); /* select pen 3 */
+    out_byte(&code, 0x7f, 0x5a); /* ink 3 */
+    ay_write(&code, 0, 0x00);
+    ay_write(&code, 1, 0x01);
+    ay_write(&code, 7, 0x38);
+    ay_write(&code, 8, 0x0f);
+    /* The ASIC DMA reads hw->ram directly, so write the list before map_asic. */
+    store_byte(&code, 0x4000, 0x0f); /* LOAD: PSG reg 8 = 15 */
+    store_byte(&code, 0x4001, 0x08);
+    store_byte(&code, 0x4002, 0x10); /* Control: INT */
+    store_byte(&code, 0x4003, 0x40);
+    store_byte(&code, 0x4004, 0x10); /* Control: INT */
+    store_byte(&code, 0x4005, 0x40);
+    map_asic(&code);
+    store_byte(&code, 0x6801, 0x01); /* split compare line 1 */
+    store_byte(&code, 0x6802, 0x00); /* split address 0 */
+    store_byte(&code, 0x6803, 0x00);
+    store_byte(&code, 0x6c00, 0x00); /* channel 0 address = 0x4000 */
+    store_byte(&code, 0x6c01, 0x40);
+    store_byte(&code, 0x6c0f, 0x01); /* enable channel 0 */
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+/* The DD/FD case needs its own local fixture: no shared fixture uses a prefix.
+ * LD IX,nn is followed by HALT; the standard sync still publishes a frame. */
+static fixture dd_fixture(void)
+{
+    fixture code = {0};
+    standard_sync(&code);
+    crtc_write(&code, 1, 40);
+    crtc_write(&code, 6, 25);
+    const uint8_t ld_ix[] = {0xdd, 0x21, 0x34, 0x12};
+    append(&code, ld_ix, sizeof(ld_ix));
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static bool mid_pending_fetch(const gx4000 *machine)
+{
+    return machine->hw.fetch_pending;
+}
+
+static bool mid_dd_prefix(const gx4000 *machine)
+{
+    const z80_t *cpu = &machine->hw.cpu;
+    return (cpu->step >= 1685 && cpu->step <= 1699) ||
+           (cpu->prefix_active && cpu->hlx_idx != 0);
+}
+
+static bool mid_dma_delay(const gx4000 *machine)
+{
+    return machine->hw.asic.dma_delay != 0;
+}
+
+static bool mid_vsync(const gx4000 *machine)
+{
+    /* Reset leaves R7 = 0, so a pulse is already in progress on line 0; require
+     * the monitor's vertical origin so this is the configured picture's VSYNC. */
+    return machine->hw.crtc.vsync && machine->hw.crtc.retraced;
+}
+
+static bool mid_split_pending(const gx4000 *machine)
+{
+    return machine->hw.crtc.split_pending;
+}
+
+static bool mid_trace(const gx4000 *machine)
+{
+    return machine->hw.fetched > 0;
+}
+
+static bool mid_raster_irq(const gx4000 *machine)
+{
+    return machine->hw.asic.raster_pending;
+}
+
+static bool mid_dma_irq(const gx4000 *machine)
+{
+    return machine->hw.asic.dma_irq != 0;
+}
+
+static bool mid_interval_zero(const gx4000 *machine)
+{
+    return machine->hw.psg.interval_ticks == 0;
+}
+
+static bool mid_front_one(const gx4000 *machine)
+{
+    return machine->hw.crtc.front == 1;
+}
+
+/* The back buffer is zeroed at retrace and drawn from the first visible
+ * character, so the first visible row is the cheapest nonzero probe; a full
+ * scan then proves a zero remains elsewhere. */
+static bool mid_partial_back_buffer(const gx4000 *machine)
+{
+    const uint8_t *back =
+        machine->hw.crtc.pixels[machine->hw.crtc.front ^ 1u];
+    bool nonzero = false;
+    for (size_t i = 0; i < MID_VISIBLE_ROW_BYTES; ++i) {
+        if (back[i] != 0) {
+            nonzero = true;
+            break;
+        }
+    }
+    if (!nonzero)
+        return false;
+    for (size_t i = 0; i < GX4000_FRAME_BYTES; ++i)
+        if (back[i] == 0)
+            return true;
+    return false;
+}
+
+typedef struct {
+    uint8_t *frame; /* GX4000_FRAME_BYTES */
+    int16_t *pcm;   /* MID_PCM_CAPACITY */
+    size_t pcm_count;
+    uint64_t frame_number;
+} mid_capture;
+
+static void mid_capture_init(mid_capture *capture)
+{
+    capture->frame = malloc(GX4000_FRAME_BYTES);
+    capture->pcm = malloc((size_t)MID_PCM_CAPACITY * sizeof(int16_t));
+    CHECK(capture->frame != NULL && capture->pcm != NULL);
+    capture->pcm_count = 0;
+    capture->frame_number = 0;
+}
+
+static void mid_capture_free(mid_capture *capture)
+{
+    free(capture->frame);
+    free(capture->pcm);
+}
+
+/* Advance until the next frame is published, capturing its RGB and the PCM
+ * produced on the way to it. */
+static void mid_capture_next_frame(gx4000 *machine, mid_capture *capture)
+{
+    const uint64_t start = machine->hw.crtc.frame_number;
+    size_t written = 0;
+    unsigned guard = 0;
+    while (machine->hw.crtc.frame_number == start) {
+        CHECK(++guard < MID_TICK_BOUND);
+        size_t chunk = 0;
+        CHECK(gx4000_advance_audio(machine, 4, capture->pcm + written,
+                                   MID_PCM_CAPACITY - written, &chunk));
+        written += chunk;
+        CHECK(written <= MID_PCM_CAPACITY);
+    }
+    capture->pcm_count = written;
+    gx4000_frame published;
+    CHECK(gx4000_get_frame(machine, &published));
+    memcpy(capture->frame, published.rgb, GX4000_FRAME_BYTES);
+    capture->frame_number = published.number;
+}
+
+static void expect_mid_frame(const char *name, const fixture *image,
+                             bool (*holds)(const gx4000 *))
+{
+    gx4000 *control = boot(image);
+    unsigned guard = 0;
+    do {
+        CHECK(++guard < MID_TICK_BOUND);
+        CHECK(gx4000_advance(control, 1));
+    } while (!holds(control));
+    const uint64_t predicate_tick = control->hw.ticks;
+
+    uint8_t *saved = malloc(GX4000_STATE_SIZE);
+    uint8_t *resaved = malloc(GX4000_STATE_SIZE);
+    CHECK(saved != NULL && resaved != NULL);
+    CHECK(gx4000_save_state(control, saved, GX4000_STATE_SIZE) == GX4000_OK);
+
+    gx4000 *restored = gx4000_create();
+    CHECK(restored != NULL);
+    CHECK(gx4000_load(restored, image->bytes, image->size) == GX4000_OK);
+    CHECK(gx4000_load_state(restored, saved, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(gx4000_save_state(restored, resaved, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(memcmp(saved, resaved, GX4000_STATE_SIZE) == 0);
+
+    mid_capture expected = {0}, actual = {0};
+    mid_capture_init(&expected);
+    mid_capture_init(&actual);
+    mid_capture_next_frame(control, &expected);
+    mid_capture_next_frame(restored, &actual);
+    CHECK(expected.frame_number == actual.frame_number);
+    CHECK(memcmp(expected.frame, actual.frame, GX4000_FRAME_BYTES) == 0);
+    CHECK(expected.pcm_count == actual.pcm_count);
+    CHECK(memcmp(expected.pcm, actual.pcm,
+                 expected.pcm_count * sizeof(int16_t)) == 0);
+    printf("MID-FRAME %s tick=%llu\n", name,
+           (unsigned long long)predicate_tick);
+
+    mid_capture_free(&expected);
+    mid_capture_free(&actual);
+    free(saved);
+    free(resaved);
+    gx4000_destroy(restored);
+    gx4000_destroy(control);
+}
+
+typedef struct {
+    const char *name;
+    bool (*holds)(const gx4000 *);
+} mid_predicate;
+
+static void mid_frame(void)
+{
+    const fixture mid_image = mid_fixture();
+    static const mid_predicate predicates[] = {
+        {"pending-m1-fetch", mid_pending_fetch},
+        {"nonzero-dma-delay", mid_dma_delay},
+        {"vsync-in-progress", mid_vsync},
+        {"pending-split", mid_split_pending},
+        {"nonempty-trace", mid_trace},
+        {"pending-raster-irq", mid_raster_irq},
+        {"pending-dma-irq", mid_dma_irq},
+        {"partial-back-buffer", mid_partial_back_buffer},
+        {"interval-ticks-zero", mid_interval_zero},
+        {"front-one", mid_front_one}
+    };
+    for (size_t i = 0; i < sizeof(predicates) / sizeof(predicates[0]); ++i)
+        expect_mid_frame(predicates[i].name, &mid_image, predicates[i].holds);
+
+    const fixture dd_image = dd_fixture();
+    expect_mid_frame("dd-prefix", &dd_image, mid_dd_prefix);
+}
+
 /* Pre-fill the buffer with 0x5A and confirm the named descriptor's range is
  * untouched by a save with the omission hook set, while a control save differs.
  * A control that also equals the sentinel cannot prove anything, so it exits
@@ -917,6 +1170,8 @@ int main(int argc, char **argv)
         fresh();
     else if (argc == 2 && strcmp(argv[1], "omit") == 0)
         omit();
+    else if (argc == 2 && strcmp(argv[1], "mid-frame") == 0)
+        mid_frame();
     else
         CHECK(false);
     return EXIT_SUCCESS;
