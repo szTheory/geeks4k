@@ -43,6 +43,125 @@ static void capture_report(gx4000 *machine, line_capture *out)
     gx4000_diagnostic_io_counter_report(machine, capture, out);
 }
 
+/* Parse " key=<digits>" out of one report line. */
+static unsigned long long field(const char *line, const char *key)
+{
+    char pattern[32];
+    snprintf(pattern, sizeof(pattern), " %s=", key);
+    const char *at = strstr(line, pattern);
+    CHECK(at != NULL);
+    at += strlen(pattern);
+    unsigned long long value = 0;
+    while (*at >= '0' && *at <= '9') {
+        value = value * 10 + (unsigned)(*at - '0');
+        ++at;
+    }
+    return value;
+}
+
+static const char *find_totals(const line_capture *got)
+{
+    for (size_t i = 0; i < got->count; ++i)
+        if (strncmp(got->line[i], "IO-COUNTER totals ", 18) == 0)
+            return got->line[i];
+    CHECK(false);
+    return NULL;
+}
+
+/* Sum count= over every bucket line whose text starts with PREFIX. */
+static unsigned long long bucket_sum(const line_capture *got,
+                                     const char *prefix)
+{
+    const size_t length = strlen(prefix);
+    unsigned long long sum = 0;
+    for (size_t i = 0; i < got->count; ++i)
+        if (strncmp(got->line[i], prefix, length) == 0)
+            sum += field(got->line[i], "count");
+    return sum;
+}
+
+/* The one bucket line matching PREFIX, or zero when absent. */
+static unsigned long long bucket_count(const line_capture *got,
+                                       const char *prefix)
+{
+    const size_t length = strlen(prefix);
+    for (size_t i = 0; i < got->count; ++i)
+        if (strncmp(got->line[i], prefix, length) == 0)
+            return field(got->line[i], "count");
+    return 0;
+}
+
+/* Every equality in the research reconciliation contract, plus the subset
+ * relations that a device predicate must not violate. */
+static void check_reconciliation(const line_capture *got)
+{
+    const char *totals = find_totals(got);
+    CHECK(field(totals, "port_read") ==
+          bucket_sum(got, "IO-COUNTER port read "));
+    CHECK(field(totals, "port_write") ==
+          bucket_sum(got, "IO-COUNTER port write "));
+    CHECK(field(totals, "crtc_select") ==
+          bucket_sum(got, "IO-COUNTER crtc select "));
+    CHECK(field(totals, "crtc_write") ==
+          bucket_sum(got, "IO-COUNTER crtc write "));
+    CHECK(field(totals, "crtc_read") ==
+          bucket_sum(got, "IO-COUNTER crtc read "));
+    CHECK(field(totals, "ppi_read") ==
+          bucket_sum(got, "IO-COUNTER ppi read "));
+    CHECK(field(totals, "ppi_write") ==
+          bucket_sum(got, "IO-COUNTER ppi write "));
+    CHECK(field(totals, "psg_drive") ==
+          bucket_sum(got, "IO-COUNTER psg drive "));
+    CHECK(field(totals, "gate_array") ==
+          bucket_sum(got, "IO-COUNTER gate array "));
+    CHECK(field(totals, "upper_bank") ==
+          bucket_sum(got, "IO-COUNTER upper bank "));
+    CHECK(field(totals, "asic_read") ==
+          bucket_sum(got, "IO-COUNTER asic page read "));
+    CHECK(field(totals, "asic_write") ==
+          bucket_sum(got, "IO-COUNTER asic page write "));
+
+    const unsigned long long port_write = field(totals, "port_write");
+    const unsigned long long port_read = field(totals, "port_read");
+    CHECK(field(totals, "crtc_select") + field(totals, "crtc_write") <=
+          port_write);
+    CHECK(field(totals, "ppi_write") <= port_write);
+    CHECK(field(totals, "gate_array") <= port_write);
+    CHECK(field(totals, "upper_bank") <= port_write);
+    CHECK(field(totals, "ppi_read") + field(totals, "crtc_read") <=
+          port_read);
+    CHECK(field(totals, "dma_slot") >= field(totals, "dma_load"));
+    CHECK(field(totals, "dma_active_line") <= field(totals, "dma_line"));
+}
+
+static void expect_totals(const line_capture *got, unsigned long long port_read,
+                          unsigned long long port_write,
+                          unsigned long long crtc_select,
+                          unsigned long long crtc_write,
+                          unsigned long long crtc_read,
+                          unsigned long long ppi_read,
+                          unsigned long long ppi_write,
+                          unsigned long long psg_drive,
+                          unsigned long long gate_array,
+                          unsigned long long upper_bank,
+                          unsigned long long asic_read,
+                          unsigned long long asic_write)
+{
+    const char *totals = find_totals(got);
+    CHECK(field(totals, "port_read") == port_read);
+    CHECK(field(totals, "port_write") == port_write);
+    CHECK(field(totals, "crtc_select") == crtc_select);
+    CHECK(field(totals, "crtc_write") == crtc_write);
+    CHECK(field(totals, "crtc_read") == crtc_read);
+    CHECK(field(totals, "ppi_read") == ppi_read);
+    CHECK(field(totals, "ppi_write") == ppi_write);
+    CHECK(field(totals, "psg_drive") == psg_drive);
+    CHECK(field(totals, "gate_array") == gate_array);
+    CHECK(field(totals, "upper_bank") == upper_bank);
+    CHECK(field(totals, "asic_read") == asic_read);
+    CHECK(field(totals, "asic_write") == asic_write);
+}
+
 /* The fixture writes 0 to port 0x0000 once and then halts. 512 ticks covers
  * the DI, LD BC, LD A and OUT sequence with WAIT stretching. */
 enum { SELF_CHECK_TICKS = 512 };
@@ -67,6 +186,247 @@ static void capture_enabled_report(line_capture *out)
     CHECK(gx4000_load(machine, image.bytes, image.size) == GX4000_OK);
     CHECK(gx4000_advance(machine, SELF_CHECK_TICKS));
     capture_report(machine, out);
+    gx4000_destroy(machine);
+}
+
+/* Emit a read of &BExx/&BFxx without re-selecting a register. This is the
+ * same shape as the static helper in tests/cartridge_diagnostic.c. */
+static void read_port(fixture *code, uint8_t high_port, uint16_t destination)
+{
+    const uint8_t instructions[] = {
+        0x01, 0x00, high_port,        /* LD BC,&Bx00 */
+        0xed, 0x78,                   /* IN A,(C) */
+        0x32, (uint8_t)destination, (uint8_t)(destination >> 8) /* LD (nn),A */
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+/* Every scratch and report destination sits at 0x9200+n: RAM, outside the
+ * 0x4000-0x7FFF ASIC window, so the only ASIC write is store_byte(0x6804). */
+enum { FIXTURE_A_DEST = 0x9200 };
+
+/* Fixture A: the research sequence plus a control-bit-4 kind-3 write and the
+ * high-byte-key write, which prove the effective AY select value and the
+ * port >> 8 key respectively. */
+static fixture fixture_a(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    out_byte(&code, 0x00, 0x00); /* upper bank + PPI 0 + CRTC select 0 */
+    out_byte(&code, 0x7f, 0xb8); /* gate array only */
+    out_byte(&code, 0xdf, 0x00); /* upper bank only */
+    out_byte(&code, 0xf4, 0x55); /* PPI reg 0 */
+    out_byte(&code, 0xf5, 0x00); /* PPI reg 1: ignored, no PSG drive */
+    out_byte(&code, 0xf7, 0x82); /* control: A output, drive enabled */
+    out_byte(&code, 0xf4, 0x08); /* AY select 8 */
+    out_byte(&code, 0xf6, 0xc0); /* C >> 6 == 3: AY select */
+    out_byte(&code, 0xf4, 0x0f); /* AY data 15 */
+    out_byte(&code, 0xf6, 0x80); /* C >> 6 == 2: AY data write */
+    out_byte(&code, 0xf6, 0x00); /* C >> 6 == 0: inactive */
+    out_byte(&code, 0xf7, 0x88); /* control: drive disabled */
+    out_byte(&code, 0xf4, 0x00); /* PPI reg 0 while disabled */
+    out_byte(&code, 0xf7, 0x92); /* control: drive enabled again */
+    /* Kind 3 with control bit 4 set: the effective value is 0xFF, so this
+     * records ay_select[15], not ay_select[ppi->a & 15]. */
+    out_byte(&code, 0xf6, 0xc0);
+    out_byte(&code, 0xbc, 0x03); /* CRTC select 3 */
+    out_byte(&code, 0xbd, 0x8e); /* R3 = 0x8E */
+    out_byte(&code, 0xbc, 0x08); /* CRTC select 8 */
+    out_byte(&code, 0xbd, 0xaa); /* R8 = 0xAA */
+    out_byte(&code, 0xbe, 0x00); /* no device */
+    read_port(&code, 0xf4, FIXTURE_A_DEST + 0); /* PPI read reg 0 */
+    read_port(&code, 0xf5, FIXTURE_A_DEST + 1); /* PPI read reg 1 */
+    read_port(&code, 0xbe, FIXTURE_A_DEST + 2); /* CRTC read, select & 7 */
+    read_port(&code, 0xbf, FIXTURE_A_DEST + 3); /* CRTC read, select & 7 */
+    read_port(&code, 0xbc, FIXTURE_A_DEST + 4); /* port read, no device */
+    map_asic(&code);                            /* 18 port writes */
+    copy_byte(&code, 0x4000, FIXTURE_A_DEST + 5); /* ASIC page 0 read */
+    copy_byte(&code, 0x6000, FIXTURE_A_DEST + 6); /* page 2, register 0 */
+    store_byte(&code, 0x6804, 0x00);              /* page 2 write, register 513 */
+    copy_byte(&code, 0x7000, FIXTURE_A_DEST + 7); /* page 3 read */
+    copy_byte(&code, 0x7ffe, FIXTURE_A_DEST + 8); /* page 3, no register */
+    /* High-byte key: LD BC,&F4FF; LD A,0; OUT (C),A. It must land in
+     * port_write[0xF4] and, at this point (port C = 0xC0, control bit 4
+     * set), also record kind 3 with ay_select[15]. */
+    const uint8_t high_key[] = {0x01, 0xff, 0xf4, 0x3e, 0x00, 0xed, 0x79};
+    append(&code, high_key, sizeof(high_key));
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+/* Advance one tick at a time until the halt opcode has been released, so the
+ * report's tick field is deterministic rather than a guessed window. */
+static void run_until_halt(gx4000 *machine)
+{
+    for (unsigned i = 0; i < 100000; ++i) {
+        if (gx4000_diagnostic_fetch(machine).opcode == 0x76)
+            return;
+        CHECK(gx4000_advance(machine, 1));
+    }
+    CHECK(false);
+}
+
+static void fixture_a_check(void)
+{
+    const fixture image = fixture_a();
+    gx4000 *machine = gx4000_create();
+    CHECK(machine != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(machine));
+    CHECK(gx4000_load(machine, image.bytes, image.size) == GX4000_OK);
+    run_until_halt(machine);
+    line_capture got = {0};
+    capture_report(machine, &got);
+
+    /* Fixture A derivation (see the guest sequence above):
+     * - 20 fixture OUTs + 18 map_asic writes + the 0xF4FF write = 39 writes.
+     * - 5 reads: 0xF4, 0xF5, 0xBE, 0xBF, 0xBC.
+     * - port_write[0xF4] = 5 (four fixture writes plus 0xF4FF), proving the
+     *   high-byte key; no other bucket absorbs the 0xF4FF write.
+     * - gate_array[2] = 2 (both 0x7F writes carry 0xB8); upper_bank = 2
+     *   (0x0000 and 0xDF00).
+     * - ppi_write = 14: [0]=6, [1]=1, [2]=4, [3]=3. ppi_read = 2: [0]=[1]=1.
+     * - crtc_select = 20 (1 x 0x0000 + 19 x 0xBC); crtc_write = 2 ([3] and
+     *   [8]); crtc_read = 2, both source 0 (select 8 & 7).
+     * - psg_drive = 13: kind 0 = 6, kind 2 = 1, kind 3 = 4, kind 4 = 2. The
+     *   register-1 write returns before ppi_drive_psg, so it is not recorded.
+     * - ay_select[8] = 1, ay_select[15] = 3, ay_data[15] = 1.
+     * - asic_read = 4: page 0 = 1, page 2 = 1, page 3 = 2, register 0 = 1;
+     *   asic_write = 1: page 2 = 1, register 513 (0x6804) = 1.
+     * - r3[0x8E] = 1 and r8[0xAA] = 1; R10/R11 stay empty.
+     * The expected lines below pin the first-seen values from this run. */
+    static const char *const expected[] = {
+        "IO-COUNTER format=1 enabled=1 ticks=1785",
+        "IO-COUNTER totals port_read=5 port_write=39 crtc_select=20 crtc_write=2 crtc_read=2 ppi_read=2 ppi_write=14 psg_drive=13 gate_array=2 upper_bank=2 asic_read=4 asic_write=1 dma_line=31 dma_active_line=0 dma_slot=0 dma_load=0",
+        "IO-COUNTER port read index=BC count=1 first_tick=928 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port read index=BE count=1 first_tick=840 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port read index=BF count=1 first_tick=884 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port read index=F4 count=1 first_tick=752 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port read index=F5 count=1 first_tick=796 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port write index=00 count=1 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER port write index=7F count=2 first_tick=72 first_fetch=9 first_line=0 first_map=00",
+        "IO-COUNTER port write index=BC count=19 first_tick=576 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port write index=BD count=2 first_tick=612 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port write index=BE count=1 first_tick=720 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port write index=DF count=1 first_tick=108 first_fetch=13 first_line=0 first_map=00",
+        "IO-COUNTER port write index=F4 count=5 first_tick=144 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port write index=F5 count=1 first_tick=180 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port write index=F6 count=4 first_tick=288 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER port write index=F7 count=3 first_tick=216 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=0 count=2 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=2 count=1 first_tick=1264 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=3 count=1 first_tick=576 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=6 count=1 first_tick=1372 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=8 count=2 first_tick=648 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=10 count=1 first_tick=1480 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=11 count=1 first_tick=1408 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=13 count=1 first_tick=1516 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=14 count=1 first_tick=1552 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=17 count=1 first_tick=1156 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=19 count=1 first_tick=1120 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=20 count=1 first_tick=1228 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=21 count=1 first_tick=1444 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=23 count=1 first_tick=1084 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=25 count=1 first_tick=1300 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=28 count=1 first_tick=1336 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc select index=31 count=2 first_tick=976 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc write index=3 count=1 first_tick=612 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc write index=8 count=1 first_tick=684 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER crtc read index=0 count=2 first_tick=840 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ppi read index=0 count=1 first_tick=752 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ppi read index=1 count=1 first_tick=796 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ppi write index=0 count=6 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER ppi write index=1 count=1 first_tick=180 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ppi write index=2 count=4 first_tick=288 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ppi write index=3 count=3 first_tick=216 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER psg drive index=0 count=6 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER psg drive index=2 count=1 first_tick=360 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER psg drive index=3 count=4 first_tick=288 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER psg drive index=4 count=2 first_tick=432 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER gate array index=2 count=2 first_tick=72 first_fetch=9 first_line=0 first_map=00",
+        "IO-COUNTER upper bank count=2 first_tick=36 first_fetch=5 first_line=0 first_map=00",
+        "IO-COUNTER asic page read index=0 count=1 first_tick=1608 first_fetch=16 first_line=0 first_map=18",
+        "IO-COUNTER asic page read index=2 count=1 first_tick=1640 first_fetch=16 first_line=0 first_map=18",
+        "IO-COUNTER asic page read index=3 count=2 first_tick=1696 first_fetch=16 first_line=0 first_map=18",
+        "IO-COUNTER asic page write index=2 count=1 first_tick=1680 first_fetch=16 first_line=0 first_map=18",
+        "IO-COUNTER asic register read address=6000 count=1 first_tick=1640 first_fetch=16 first_line=0 first_map=18",
+        "IO-COUNTER asic register write address=6804 count=1 first_tick=1680 first_fetch=16 first_line=0 first_map=18",
+        "IO-COUNTER value r3 value=142 count=1 first_tick=612 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER value r8 value=170 count=1 first_tick=684 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ay select index=8 count=1 first_tick=288 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ay select index=15 count=3 first_tick=324 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER ay data index=15 count=1 first_tick=360 first_fetch=16 first_line=0 first_map=00",
+        "IO-COUNTER dma kind=line count=31 first_tick=4 first_fetch=0 first_line=0 first_map=00",
+        "IO-COUNTER end"
+    };
+    expect_lines(&got, expected, sizeof(expected) / sizeof(expected[0]));
+
+    check_reconciliation(&got);
+    expect_totals(&got, 5, 39, 20, 2, 2, 2, 14, 13, 2, 2, 4, 1);
+
+    /* Exact bucket checks beyond the line pin, so a formatter change cannot
+     * hide a count change. */
+    CHECK(bucket_count(&got, "IO-COUNTER port write index=F4 ") == 5);
+    CHECK(bucket_count(&got, "IO-COUNTER port write index=00 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER port write index=BE ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER ppi write index=0 ") == 6);
+    CHECK(bucket_count(&got, "IO-COUNTER ppi write index=1 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER ppi write index=2 ") == 4);
+    CHECK(bucket_count(&got, "IO-COUNTER ppi write index=3 ") == 3);
+    CHECK(bucket_count(&got, "IO-COUNTER psg drive index=0 ") == 6);
+    CHECK(bucket_count(&got, "IO-COUNTER psg drive index=2 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER psg drive index=3 ") == 4);
+    CHECK(bucket_count(&got, "IO-COUNTER psg drive index=4 ") == 2);
+    CHECK(bucket_count(&got, "IO-COUNTER ay select index=8 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER ay select index=15 ") == 3);
+    CHECK(bucket_count(&got, "IO-COUNTER ay data index=15 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER gate array index=2 ") == 2);
+    CHECK(bucket_count(&got, "IO-COUNTER upper bank ") == 2);
+    CHECK(bucket_count(&got, "IO-COUNTER asic page read index=0 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER asic page read index=2 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER asic page read index=3 ") == 2);
+    CHECK(bucket_count(&got, "IO-COUNTER asic register read address=6000 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER asic page write index=2 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER asic register write address=6804 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER value r3 value=142 ") == 1);
+    CHECK(bucket_count(&got, "IO-COUNTER value r8 value=170 ") == 1);
+
+    /* Mask independence: 0x0000 matches three branches and is counted in
+     * each (upper bank, PPI register 0 and CRTC select 0, all pinned above).
+     * 0xBE00 matches none: it increments port_write[0xBE] only, and the exact
+     * device totals (gate 2, upper bank 2, PPI write 14, CRTC select 20)
+     * would differ had it entered any device bucket. */
+
+    /* Report twice without advancing: byte-identical. */
+    line_capture again = {0};
+    capture_report(machine, &again);
+    CHECK(got.count == again.count);
+    for (size_t i = 0; i < got.count; ++i)
+        CHECK(strcmp(got.line[i], again.line[i]) == 0);
+
+    /* A machine reset preserves the counter pointer and zeroes every count. */
+    CHECK(gx4000_reset(machine));
+    line_capture after_reset = {0};
+    capture_report(machine, &after_reset);
+    CHECK(strcmp(after_reset.line[0], "IO-COUNTER format=1 enabled=1 ticks=0") == 0);
+    expect_totals(&after_reset, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    /* The counts resume, and the rerun is byte-identical to the first run. */
+    run_until_halt(machine);
+    line_capture rerun = {0};
+    capture_report(machine, &rerun);
+    CHECK(got.count == rerun.count);
+    for (size_t i = 0; i < got.count; ++i)
+        CHECK(strcmp(got.line[i], rerun.line[i]) == 0);
+
+    /* The diagnostic reset zeroes the counts but keeps the counter enabled. */
+    gx4000_diagnostic_io_counter_reset(machine);
+    line_capture diag_reset = {0};
+    capture_report(machine, &diag_reset);
+    CHECK(strcmp(diag_reset.line[0],
+                 "IO-COUNTER format=1 enabled=1 ticks=1785") == 0);
+    expect_totals(&diag_reset, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     gx4000_destroy(machine);
 }
 
@@ -140,6 +500,8 @@ static void self_check(void)
     capture_report(machine, &after_disable);
     expect_lines(&after_disable, disabled_expected, 1);
     gx4000_destroy(machine);
+
+    fixture_a_check();
 }
 
 int main(int argc, char **argv)
