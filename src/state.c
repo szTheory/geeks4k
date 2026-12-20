@@ -79,154 +79,145 @@ static uint32_t crc32_ieee(const uint8_t *bytes, size_t size)
     return crc ^ 0xFFFFFFFFu;
 }
 
-/* Ordered description of every payload field. The offsets are the wire
- * offsets used by write_payload/read_payload; the bounds are the documented
- * maxima and are checked by validate_fields. The diagnostic field lookup in
- * Plan 02 reads this table so a test never keeps a second name list. */
-typedef enum {
-    STATE_U8,
-    STATE_U16,
-    STATE_U32,
-    STATE_U64,
-    STATE_I32,
-    STATE_BYTES
-} state_kind;
-
+/* Ordered description of every payload field's wire layout. The offsets are
+ * the wire offsets used by write_payload/read_payload, and the diagnostic
+ * field lookup in Plan 02 reads this table so a test never keeps a second
+ * name list. The value bounds are not duplicated here: validate_fields is the
+ * only place a decoded field is checked. The boolean column marks a one-byte
+ * wire field that must be exactly 0 or 1. */
 typedef struct {
     const char *name;
     size_t offset;
     size_t size;
     size_t count;
     size_t stride;
-    state_kind kind;
-    uint64_t min;
-    uint64_t max;
+    bool boolean;
 } state_descriptor;
 
 static const state_descriptor state_descriptors[] = {
     /* Z80 decoder state, 55 bytes. hlx is a union alias of hl/ix/iy and is
      * never serialized. */
-    {"z80.step", 0, 2, 1, 2, STATE_U16, 0, GX4000_Z80_STEP_MAX},
-    {"z80.addr", 2, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.dlatch", 4, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"z80.opcode", 5, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"z80.hlx_idx", 6, 1, 1, 1, STATE_U8, 0, 2},
-    {"z80.prefix_active", 7, 1, 1, 1, STATE_U8, 0, 1},
-    {"z80.pins", 8, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"z80.int_bits", 16, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"z80.pc", 24, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.af", 26, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.bc", 28, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.de", 30, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.hl", 32, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.ix", 34, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.iy", 36, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.wz", 38, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.sp", 40, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.ir", 42, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.af2", 44, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.bc2", 46, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.de2", 48, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.hl2", 50, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"z80.im", 52, 1, 1, 1, STATE_U8, 0, 2},
-    {"z80.iff1", 53, 1, 1, 1, STATE_U8, 0, 1},
-    {"z80.iff2", 54, 1, 1, 1, STATE_U8, 0, 1},
+    {"z80.step", 0, 2, 1, 2, false},
+    {"z80.addr", 2, 2, 1, 2, false},
+    {"z80.dlatch", 4, 1, 1, 1, false},
+    {"z80.opcode", 5, 1, 1, 1, false},
+    {"z80.hlx_idx", 6, 1, 1, 1, false},
+    {"z80.prefix_active", 7, 1, 1, 1, true},
+    {"z80.pins", 8, 8, 1, 8, false},
+    {"z80.int_bits", 16, 8, 1, 8, false},
+    {"z80.pc", 24, 2, 1, 2, false},
+    {"z80.af", 26, 2, 1, 2, false},
+    {"z80.bc", 28, 2, 1, 2, false},
+    {"z80.de", 30, 2, 1, 2, false},
+    {"z80.hl", 32, 2, 1, 2, false},
+    {"z80.ix", 34, 2, 1, 2, false},
+    {"z80.iy", 36, 2, 1, 2, false},
+    {"z80.wz", 38, 2, 1, 2, false},
+    {"z80.sp", 40, 2, 1, 2, false},
+    {"z80.ir", 42, 2, 1, 2, false},
+    {"z80.af2", 44, 2, 1, 2, false},
+    {"z80.bc2", 46, 2, 1, 2, false},
+    {"z80.de2", 48, 2, 1, 2, false},
+    {"z80.hl2", 50, 2, 1, 2, false},
+    {"z80.im", 52, 1, 1, 1, false},
+    {"z80.iff1", 53, 1, 1, 1, true},
+    {"z80.iff2", 54, 1, 1, 1, true},
 
     /* Machine scalars, 254 bytes. */
-    {"machine.pins", 55, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"machine.ticks", 63, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"machine.upper_bank", 71, 1, 1, 1, STATE_U8, 0, 31},
-    {"machine.lower_rom", 72, 1, 1, 1, STATE_U8, 0, 1},
-    {"machine.upper_rom", 73, 1, 1, 1, STATE_U8, 0, 1},
-    {"machine.video_mode", 74, 1, 1, 1, STATE_U8, 0, 3},
-    {"machine.pen", 75, 1, 1, 1, STATE_U8, 0, 16},
-    {"machine.irq_scanlines", 76, 1, 1, 1, STATE_U8, 0, 51},
-    {"machine.irq_vsync_delay", 77, 1, 1, 1, STATE_U8, 0, 2},
-    {"machine.pad", 78, 2, 2, 1, STATE_U8, 0, 0x3f},
-    {"machine.pause", 80, 1, 1, 1, STATE_U8, 0, 1},
-    {"machine.fetch_pending", 81, 1, 1, 1, STATE_U8, 0, 1},
-    {"machine.pending.tick", 82, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"machine.pending.address", 90, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"machine.pending.opcode", 92, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"machine.released.tick", 93, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"machine.released.address", 101, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"machine.released.opcode", 103, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"machine.fetched", 104, 1, 1, 1, STATE_U8, 0, GX4000_TRACE_LENGTH},
-    {"machine.trace", 105, 176, 16, 11, STATE_BYTES, 0, 0},
-    {"machine.raster_irq", 281, 28, 1, 28, STATE_BYTES, 0, 0},
+    {"machine.pins", 55, 8, 1, 8, false},
+    {"machine.ticks", 63, 8, 1, 8, false},
+    {"machine.upper_bank", 71, 1, 1, 1, false},
+    {"machine.lower_rom", 72, 1, 1, 1, true},
+    {"machine.upper_rom", 73, 1, 1, 1, true},
+    {"machine.video_mode", 74, 1, 1, 1, false},
+    {"machine.pen", 75, 1, 1, 1, false},
+    {"machine.irq_scanlines", 76, 1, 1, 1, false},
+    {"machine.irq_vsync_delay", 77, 1, 1, 1, false},
+    {"machine.pad", 78, 2, 2, 1, false},
+    {"machine.pause", 80, 1, 1, 1, true},
+    {"machine.fetch_pending", 81, 1, 1, 1, true},
+    {"machine.pending.tick", 82, 8, 1, 8, false},
+    {"machine.pending.address", 90, 2, 1, 2, false},
+    {"machine.pending.opcode", 92, 1, 1, 1, false},
+    {"machine.released.tick", 93, 8, 1, 8, false},
+    {"machine.released.address", 101, 2, 1, 2, false},
+    {"machine.released.opcode", 103, 1, 1, 1, false},
+    {"machine.fetched", 104, 1, 1, 1, false},
+    {"machine.trace", 105, 176, 16, 11, false},
+    {"machine.raster_irq", 281, 28, 1, 28, false},
 
     /* RAM, 65,536 bytes. */
-    {"ram", 309, 65536, 1, 65536, STATE_BYTES, 0, 0},
+    {"ram", 309, 65536, 1, 65536, false},
 
     /* ASIC, 4,288 bytes. */
-    {"asic.sprite", 65845, 80, 16, 5, STATE_BYTES, 0, 0},
-    {"asic.tiles", 65925, 4096, 4096, 1, STATE_BYTES, 0, 15},
-    {"asic.ink", 70021, 64, 32, 2, STATE_U16, 0, 0x0fff},
-    {"asic.lock_progress", 70085, 1, 1, 1, STATE_U8, 0, 15},
-    {"asic.unlocked", 70086, 1, 1, 1, STATE_U8, 0, 1},
-    {"asic.rmr2", 70087, 1, 1, 1, STATE_U8, 0, 31},
-    {"asic.pri", 70088, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"asic.split_line", 70089, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"asic.split_address", 70090, 2, 1, 2, STATE_U16, 0, 0x3fff},
-    {"asic.sscr", 70092, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"asic.ivr", 70093, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"asic.raster_pending", 70094, 1, 1, 1, STATE_U8, 0, 1},
-    {"asic.raster_acknowledged", 70095, 1, 1, 1, STATE_U8, 0, 1},
-    {"asic.dma", 70096, 33, 3, 11, STATE_BYTES, 0, 0},
-    {"asic.dma_delay", 70129, 1, 1, 1, STATE_U8, 0, 8},
-    {"asic.dma_enabled", 70130, 1, 1, 1, STATE_U8, 0, 7},
-    {"asic.dma_pending", 70131, 1, 1, 1, STATE_U8, 0, 7},
-    {"asic.dma_irq", 70132, 1, 1, 1, STATE_U8, 0, 0x70},
+    {"asic.sprite", 65845, 80, 16, 5, false},
+    {"asic.tiles", 65925, 4096, 4096, 1, false},
+    {"asic.ink", 70021, 64, 32, 2, false},
+    {"asic.lock_progress", 70085, 1, 1, 1, false},
+    {"asic.unlocked", 70086, 1, 1, 1, true},
+    {"asic.rmr2", 70087, 1, 1, 1, false},
+    {"asic.pri", 70088, 1, 1, 1, false},
+    {"asic.split_line", 70089, 1, 1, 1, false},
+    {"asic.split_address", 70090, 2, 1, 2, false},
+    {"asic.sscr", 70092, 1, 1, 1, false},
+    {"asic.ivr", 70093, 1, 1, 1, false},
+    {"asic.raster_pending", 70094, 1, 1, 1, true},
+    {"asic.raster_acknowledged", 70095, 1, 1, 1, true},
+    {"asic.dma", 70096, 33, 3, 11, false},
+    {"asic.dma_delay", 70129, 1, 1, 1, false},
+    {"asic.dma_enabled", 70130, 1, 1, 1, false},
+    {"asic.dma_pending", 70131, 1, 1, 1, false},
+    {"asic.dma_irq", 70132, 1, 1, 1, false},
 
     /* CRTC scalars, 88 bytes. */
-    {"crtc.reg", 70133, 18, 18, 1, STATE_BYTES, 0, 0xff},
-    {"crtc.select", 70151, 1, 1, 1, STATE_U8, 0, 31},
-    {"crtc.column", 70152, 2, 1, 2, STATE_U16, 0, 0xffff},
-    {"crtc.line", 70154, 2, 1, 2, STATE_U16, 0, 4126},
-    {"crtc.vsync", 70156, 1, 1, 1, STATE_U8, 0, 1},
-    {"crtc.vsync_count", 70157, 1, 1, 1, STATE_U8, 0, 15},
-    {"crtc.hsync_remaining", 70158, 1, 1, 1, STATE_U8, 0, 16},
-    {"crtc.start", 70159, 2, 1, 2, STATE_U16, 0, 0x3fff},
-    {"crtc.start_row", 70161, 2, 1, 2, STATE_U16, 0, 4126},
-    {"crtc.next_split_address", 70163, 2, 1, 2, STATE_U16, 0, 0x3fff},
-    {"crtc.split_pending", 70165, 1, 1, 1, STATE_U8, 0, 1},
-    {"crtc.hscroll", 70166, 1, 1, 1, STATE_U8, 0, 15},
-    {"crtc.carry", 70167, 16, 16, 1, STATE_BYTES, 0, 16},
-    {"crtc.front", 70183, 1, 1, 1, STATE_U8, 0, 1},
-    {"crtc.frame_number", 70184, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"crtc.frame_start", 70192, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
-    {"crtc.armed", 70200, 1, 1, 1, STATE_U8, 0, 1},
-    {"crtc.retraced", 70201, 1, 1, 1, STATE_U8, 0, 1},
-    {"crtc.beam_character", 70202, 2, 1, 2, STATE_U16, 0, 1024},
-    {"crtc.beam_row", 70204, 4, 1, 4, STATE_U32, 0, UINT32_MAX},
-    {"crtc.vsync_lines", 70208, 1, 1, 1, STATE_U8, 0, 4},
-    {"crtc.vsync_rows", 70209, 4, 1, 4, STATE_U32, 0, UINT32_MAX},
-    {"crtc.retrace_tick", 70213, 8, 1, 8, STATE_U64, 0, UINT64_MAX},
+    {"crtc.reg", 70133, 18, 18, 1, false},
+    {"crtc.select", 70151, 1, 1, 1, false},
+    {"crtc.column", 70152, 2, 1, 2, false},
+    {"crtc.line", 70154, 2, 1, 2, false},
+    {"crtc.vsync", 70156, 1, 1, 1, true},
+    {"crtc.vsync_count", 70157, 1, 1, 1, false},
+    {"crtc.hsync_remaining", 70158, 1, 1, 1, false},
+    {"crtc.start", 70159, 2, 1, 2, false},
+    {"crtc.start_row", 70161, 2, 1, 2, false},
+    {"crtc.next_split_address", 70163, 2, 1, 2, false},
+    {"crtc.split_pending", 70165, 1, 1, 1, true},
+    {"crtc.hscroll", 70166, 1, 1, 1, false},
+    {"crtc.carry", 70167, 16, 16, 1, false},
+    {"crtc.front", 70183, 1, 1, 1, true},
+    {"crtc.frame_number", 70184, 8, 1, 8, false},
+    {"crtc.frame_start", 70192, 8, 1, 8, false},
+    {"crtc.armed", 70200, 1, 1, 1, true},
+    {"crtc.retraced", 70201, 1, 1, 1, true},
+    {"crtc.beam_character", 70202, 2, 1, 2, false},
+    {"crtc.beam_row", 70204, 4, 1, 4, false},
+    {"crtc.vsync_lines", 70208, 1, 1, 1, false},
+    {"crtc.vsync_rows", 70209, 4, 1, 4, false},
+    {"crtc.retrace_tick", 70213, 8, 1, 8, false},
 
     /* Both picture buffers, 626,688 bytes each. */
-    {"crtc.pixels0", 70221, 626688, 1, 626688, STATE_BYTES, 0, 0},
-    {"crtc.pixels1", 696909, 626688, 1, 626688, STATE_BYTES, 0, 0},
+    {"crtc.pixels0", 70221, 626688, 1, 626688, false},
+    {"crtc.pixels1", 696909, 626688, 1, 626688, false},
 
     /* PSG, 48 bytes. mix and mix_stale are re-derived and stay off the wire. */
-    {"psg.reg", 1323597, 16, 16, 1, STATE_BYTES, 0, 0xff},
-    {"psg.selected", 1323613, 1, 1, 1, STATE_U8, 0, 15},
-    {"psg.tone_counter", 1323614, 6, 3, 2, STATE_U16, 0, 4095},
-    {"psg.tone_high", 1323620, 3, 3, 1, STATE_BYTES, 0, 1},
-    {"psg.noise_lfsr", 1323623, 4, 1, 4, STATE_U32, 1, 0x1ffff},
-    {"psg.noise_counter", 1323627, 1, 1, 1, STATE_U8, 0, 31},
-    {"psg.noise_prescale", 1323628, 1, 1, 1, STATE_U8, 0, 1},
-    {"psg.envelope_counter", 1323629, 4, 1, 4, STATE_U32, 0, 131070},
-    {"psg.envelope_step", 1323633, 1, 1, 1, STATE_U8, 0, 15},
-    {"psg.envelope_attack", 1323634, 1, 1, 1, STATE_U8, 0, 15},
-    {"psg.envelope_holding", 1323635, 1, 1, 1, STATE_U8, 0, 1},
-    {"psg.sample_phase", 1323636, 4, 1, 4, STATE_U32, 0, GX4000_TICK_RATE - 1},
-    {"psg.mix_sum", 1323640, 4, 1, 4, STATE_I32, 0, UINT64_MAX},
-    {"psg.interval_ticks", 1323644, 1, 1, 1, STATE_U8, 0, 84},
+    {"psg.reg", 1323597, 16, 16, 1, false},
+    {"psg.selected", 1323613, 1, 1, 1, false},
+    {"psg.tone_counter", 1323614, 6, 3, 2, false},
+    {"psg.tone_high", 1323620, 3, 3, 1, true},
+    {"psg.noise_lfsr", 1323623, 4, 1, 4, false},
+    {"psg.noise_counter", 1323627, 1, 1, 1, false},
+    {"psg.noise_prescale", 1323628, 1, 1, 1, true},
+    {"psg.envelope_counter", 1323629, 4, 1, 4, false},
+    {"psg.envelope_step", 1323633, 1, 1, 1, false},
+    {"psg.envelope_attack", 1323634, 1, 1, 1, false},
+    {"psg.envelope_holding", 1323635, 1, 1, 1, true},
+    {"psg.sample_phase", 1323636, 4, 1, 4, false},
+    {"psg.mix_sum", 1323640, 4, 1, 4, false},
+    {"psg.interval_ticks", 1323644, 1, 1, 1, false},
 
     /* PPI, 3 bytes. */
-    {"ppi.a", 1323645, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"ppi.c", 1323646, 1, 1, 1, STATE_U8, 0, 0xff},
-    {"ppi.control", 1323647, 1, 1, 1, STATE_U8, 0, 0xff}
+    {"ppi.a", 1323645, 1, 1, 1, false},
+    {"ppi.c", 1323646, 1, 1, 1, false},
+    {"ppi.control", 1323647, 1, 1, 1, false},
 };
 
 /* The table is the payload's single source of truth; Plan 02 reads it for the
@@ -1016,14 +1007,14 @@ static gx4000_status validate_fields(const gx4000_hardware *hw)
 }
 
 /* Boolean fields are one byte on the wire and must be exactly 0 or 1. The
- * descriptor table marks them by their max of 1; read_payload converts
+ * descriptor table marks them with the boolean column; read_payload converts
  * value != 0 afterwards. asic.dma[i].prescaler_written is a boolean inside the
  * DMA blob, so it is checked through the blob's descriptor. */
 static gx4000_status validate_boolean_bytes(const uint8_t *bytes)
 {
     for (size_t i = 0; i < STATE_DESCRIPTOR_COUNT; ++i) {
         const state_descriptor *field = &state_descriptors[i];
-        if (field->max != 1)
+        if (!field->boolean)
             continue;
         const size_t per_element = field->size / field->count;
         for (size_t element = 0; element < field->count; ++element)
