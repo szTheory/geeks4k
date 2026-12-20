@@ -441,11 +441,13 @@ for frames_case in 0 10001 abc; do
         fail "counter wrapper did not refuse --frames $frames_case with status 2 (status $status)"
 done
 
-# The run mode refuses an oversize file before attempting to load it.
+# The run mode refuses an oversize file before attempting to load it. The
+# largest valid 32-bank container is 12 + 32 * (8 + 16384) = 524556 bytes, so
+# one byte more is refused by the size check, not by the parser.
 oversize=$work/ioct-oversize.cpr
-dd if=/dev/zero of="$oversize" bs=524289 count=1 2>/dev/null
+dd if=/dev/zero of="$oversize" bs=524557 count=1 2>/dev/null
 if "$build_dir/io_counter_diagnostic" run "$oversize" 1 >/dev/null 2>&1; then
-    fail 'io_counter_diagnostic accepted a 524289-byte cartridge'
+    fail 'io_counter_diagnostic accepted a 524557-byte cartridge'
 fi
 
 # (a) the runner on the real build directory.

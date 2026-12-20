@@ -771,8 +771,9 @@ static bool parse_frames(const char *text, uint32_t *out)
 
 /* Read a whole CPR for the run mode. read_fixture caps at FIXTURE_CAPACITY
  * (32768) and CHECKs the size, while a retail CPR can use all 32 x 16 KiB
- * banks. This reader refuses a zero-size file or one beyond the format's
- * maximum, then reads it in full. */
+ * banks. This reader refuses a zero-size file or one beyond
+ * CPR_MAX_FILE_BYTES (12 + 32 * (8 + 16384) = 524556 bytes, the largest a
+ * 32-bank container can be), then reads it in full. */
 static bool read_cpr_file(const char *path, uint8_t **out, size_t *size_out)
 {
     FILE *file = fopen(path, "rb");
@@ -783,7 +784,7 @@ static bool read_cpr_file(const char *path, uint8_t **out, size_t *size_out)
         return false;
     }
     const long length = ftell(file);
-    if (length <= 0 || (unsigned long)length > CPR_BANK_SIZE * CPR_BANK_COUNT ||
+    if (length <= 0 || (unsigned long)length > CPR_MAX_FILE_BYTES ||
         fseek(file, 0, SEEK_SET) != 0) {
         fclose(file);
         return false;
@@ -841,31 +842,33 @@ static void run_mode(const char *path, const char *frames_text)
     gx4000_destroy(machine);
 }
 
-/* A three-chunk RIFF/Ams! container whose file is exactly 49152 bytes:
- * 12 header + 3 x (8 chunk header + 16372 payload). It is larger than
- * FIXTURE_CAPACITY, which is the boundary under test. */
+/* A RIFF/Ams! container with BANKS chunks, each an 8-byte header plus PAYLOAD
+ * bytes. The file is 12 + banks * (8 + payload) bytes; bank names run cb00
+ * through cbNN. THREE_BANK_FILE_SIZE is larger than FIXTURE_CAPACITY, which is
+ * the boundary under test. */
 enum { THREE_BANK_FILE_SIZE = 49152, THREE_BANK_PAYLOAD = 16372 };
 
-static void write_three_bank_cpr(const char *path)
+static void write_cpr_banks(const char *path, unsigned banks, size_t payload)
 {
-    uint8_t *bytes = calloc(1, THREE_BANK_FILE_SIZE);
+    const size_t size = 12 + (size_t)banks * (8 + payload);
+    uint8_t *bytes = calloc(1, size);
     CHECK(bytes != NULL);
     memcpy(bytes, "RIFF", 4);
-    put_little32(bytes + 4, (uint32_t)(THREE_BANK_FILE_SIZE - 8));
+    put_little32(bytes + 4, (uint32_t)(size - 8));
     memcpy(bytes + 8, "Ams!", 4);
     size_t at = 12;
-    for (unsigned bank = 0; bank < 3; ++bank) {
+    for (unsigned bank = 0; bank < banks; ++bank) {
         bytes[at] = 'c';
         bytes[at + 1] = 'b';
         bytes[at + 2] = (uint8_t)('0' + bank / 10);
         bytes[at + 3] = (uint8_t)('0' + bank % 10);
-        put_little32(bytes + at + 4, THREE_BANK_PAYLOAD);
-        at += 8 + THREE_BANK_PAYLOAD;
+        put_little32(bytes + at + 4, (uint32_t)payload);
+        at += 8 + payload;
     }
-    CHECK(at == THREE_BANK_FILE_SIZE);
+    CHECK(at == size);
     FILE *file = fopen(path, "wb");
     CHECK(file != NULL);
-    CHECK(fwrite(bytes, 1, THREE_BANK_FILE_SIZE, file) == THREE_BANK_FILE_SIZE);
+    CHECK(fwrite(bytes, 1, size, file) == size);
     CHECK(fclose(file) == 0);
     free(bytes);
 }
@@ -899,13 +902,16 @@ static void boundaries(void)
     char directory[] = "/tmp/geeks4k-io-counter.XXXXXX";
     CHECK(mkdtemp(directory) != NULL);
     char small[512];
+    char full[512];
     char large[512];
     char empty[512];
     snprintf(small, sizeof(small), "%s/three-bank.cpr", directory);
+    snprintf(full, sizeof(full), "%s/full.cpr", directory);
     snprintf(large, sizeof(large), "%s/oversize.cpr", directory);
     snprintf(empty, sizeof(empty), "%s/empty.cpr", directory);
-    write_three_bank_cpr(small);
-    write_filled_file(large, CPR_BANK_SIZE * CPR_BANK_COUNT + 1);
+    write_cpr_banks(small, 3, THREE_BANK_PAYLOAD);
+    write_cpr_banks(full, CPR_BANK_COUNT, CPR_BANK_SIZE);
+    write_filled_file(large, CPR_MAX_FILE_BYTES + 1);
     write_filled_file(empty, 0);
 
     uint8_t *bytes = NULL;
@@ -914,10 +920,17 @@ static void boundaries(void)
     CHECK(size == THREE_BANK_FILE_SIZE);
     free(bytes);
     bytes = NULL;
+    /* A valid full 32-bank container is exactly CPR_MAX_FILE_BYTES and is
+     * accepted; one byte more is refused. */
+    CHECK(read_cpr_file(full, &bytes, &size));
+    CHECK(size == CPR_MAX_FILE_BYTES);
+    free(bytes);
+    bytes = NULL;
     CHECK(!read_cpr_file(large, &bytes, &size));
     CHECK(!read_cpr_file(empty, &bytes, &size));
 
     remove(small);
+    remove(full);
     remove(large);
     remove(empty);
     rmdir(directory);

@@ -5,6 +5,10 @@
 
 enum { CPR_BANK_SIZE = 16384, CPR_BANK_COUNT = 32 };
 
+/* Largest a 32-bank container can be: the 12-byte RIFF header plus one 8-byte
+ * chunk header per bank. A valid full cartridge is exactly this size. */
+enum { CPR_MAX_FILE_BYTES = 12 + CPR_BANK_COUNT * (8 + CPR_BANK_SIZE) };
+
 typedef struct {
     uint8_t bank[CPR_BANK_COUNT][CPR_BANK_SIZE];
 } cpr_cartridge;
