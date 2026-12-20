@@ -359,6 +359,13 @@ norm README.md | grep -qF -- 'reference-derived' ||
     fail 'README.md does not say: reference-derived'
 norm "$guide" | grep -qF -- 'reference-derived' ||
     fail 'docs/playtest.md does not say: reference-derived'
+# The negation is the substance the phase added. Pin each document's phrase so
+# an edit that flips it to "measured" is refused, not only one that drops the
+# word reference-derived.
+norm README.md | grep -qF -- 'none was measured on GX4000 hardware' ||
+    fail 'README.md does not say: none was measured on GX4000 hardware'
+norm "$guide" | grep -qF -- 'were not measured on hardware' ||
+    fail 'docs/playtest.md does not say: were not measured on hardware'
 # The 0.14.0 files predate these source changes, so refuse a sentence that
 # claims 0.14.0 contains them. The word must follow 0.14.0 in the same sentence
 # and introduce an affirmative object; the guide's negated "do not contain

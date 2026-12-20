@@ -182,6 +182,12 @@ expect_reject 'README affirms soft scroll measurement' 'README.md does not say: 
 expect_reject 'README affirms placement measurement' 'README.md does not say: placement was not measured on hardware' 'edit README.md "s/placement was not measured on hardware/placement was measured on hardware/"'
 expect_reject 'README loses the reference-derived limits' 'README.md does not say: reference-derived' 'edit README.md "s/reference-derived//g"'
 expect_reject 'guide loses the reference-derived limits' 'docs/playtest.md does not say: reference-derived' 'edit docs/playtest.md "s/reference-derived//g"'
+expect_reject 'README affirms the reference-derived measurement' \
+    'README.md does not say: none was measured on GX4000 hardware' \
+    'edit README.md "s/none was measured on/each was measured on/"'
+expect_reject 'guide affirms the reference-derived measurement' \
+    'docs/playtest.md does not say: were not measured on hardware' \
+    'edit docs/playtest.md "s/were not measured/were measured/"'
 expect_reject 'README claims 0.14.0 contains the changes' '0.14.0 release claim: README.md or docs/playtest.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains these changes." >>README.md'
 expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
