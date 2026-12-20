@@ -249,20 +249,26 @@ static size_t state_payload_bytes(void)
     return end;
 }
 
+static const state_descriptor *find_state_descriptor(const char *name)
+{
+    for (size_t i = 0; i < STATE_DESCRIPTOR_COUNT; ++i)
+        if (strcmp(state_descriptors[i].name, name) == 0)
+            return &state_descriptors[i];
+    return NULL;
+}
+
 bool gx4000_diagnostic_state_field(const char *name, size_t *offset, size_t *size)
 {
     if (name == NULL || offset == NULL || size == NULL)
         return false;
-    for (size_t i = 0; i < STATE_DESCRIPTOR_COUNT; ++i) {
-        if (strcmp(state_descriptors[i].name, name) == 0) {
-            /* The table holds payload-relative offsets; the caller patches the
-             * whole state buffer, so add the envelope. */
-            *offset = STATE_HEADER_BYTES + state_descriptors[i].offset;
-            *size = state_descriptors[i].size;
-            return true;
-        }
-    }
-    return false;
+    const state_descriptor *field = find_state_descriptor(name);
+    if (field == NULL)
+        return false;
+    /* The table holds payload-relative offsets; the caller patches the whole
+     * state buffer, so add the envelope. */
+    *offset = STATE_HEADER_BYTES + field->offset;
+    *size = field->size;
+    return true;
 }
 
 /* Write one fetch entry, zeroing the tail beyond the live trace so a stale
@@ -694,31 +700,27 @@ static void read_payload(const uint8_t *in, gx4000_hardware *hw)
     (void)at;
 }
 
-/* Reject any field that could index memory or that the format bounds. This is
- * a subset of Plan 02's full table; it keeps an untrusted state from reaching
- * an out-of-bounds access even before that plan lands. */
+/* Every bounded field from the roadmap table, checked against the scratch
+ * after read_payload. A violation is refused, never clamped: an out-of-range
+ * index would reach an out-of-bounds access in a later machine call. */
 static gx4000_status validate_fields(const gx4000_hardware *hw)
 {
+    const uint64_t ticks = hw->ticks;
+
+    /* Memory-safety bounds: a missed check is an out-of-bounds access. */
     if (hw->cpu.step > GX4000_Z80_STEP_MAX || hw->cpu.hlx_idx > 2 ||
-        hw->cpu.im > 2)
+        hw->cpu.im > 2 ||
+        (hw->cpu.int_bits & ~(Z80_INT | Z80_NMI)) != 0)
         return GX4000_STATE_FIELD;
-    if (hw->upper_bank > 31 || hw->pen > 16 || hw->fetched > GX4000_TRACE_LENGTH)
-        return GX4000_STATE_FIELD;
-    if (hw->crtc.front > 1 || hw->crtc.select > 31 || hw->crtc.hscroll > 15 ||
-        hw->crtc.hsync_remaining > 16)
-        return GX4000_STATE_FIELD;
-    for (unsigned i = 0; i < 16; ++i)
-        if (hw->crtc.carry[i] > 16)
-            return GX4000_STATE_FIELD;
-    if (hw->asic.rmr2 > 31 || hw->asic.split_address > 0x3fff ||
-        hw->asic.dma_delay > 8 || hw->asic.dma_enabled > 7 ||
-        hw->asic.dma_pending > 7 || hw->asic.dma_irq > 0x70)
+    if (hw->upper_bank > 31 || hw->pen > 16 ||
+        hw->fetched > GX4000_TRACE_LENGTH)
         return GX4000_STATE_FIELD;
     for (unsigned i = 0; i < 4096; ++i)
         if (hw->asic.tiles[i] > 15)
             return GX4000_STATE_FIELD;
     for (unsigned i = 0; i < GX4000_SPRITE_COUNT; ++i)
-        if (hw->asic.sprite[i].magnification > 15)
+        if (hw->asic.sprite[i].magnification > 15 ||
+            hw->asic.sprite[i].x > 0x3ff || hw->asic.sprite[i].y > 0x1ff)
             return GX4000_STATE_FIELD;
     for (unsigned i = 0; i < 32; ++i)
         if (hw->asic.ink[i] > 0x0fff)
@@ -728,9 +730,17 @@ static gx4000_status validate_fields(const gx4000_hardware *hw)
             hw->asic.dma[i].address > 0xfffe ||
             (hw->asic.dma[i].loop_address & 1u) != 0 ||
             hw->asic.dma[i].loop_address > 0xfffe ||
-            hw->asic.dma[i].loops > 0x0fff || hw->asic.dma[i].pause > 0x0fff)
+            hw->asic.dma[i].loops > 0x0fff ||
+            hw->asic.dma[i].pause > 0x0fff)
             return GX4000_STATE_FIELD;
     }
+    if (hw->crtc.front > 1 || hw->crtc.hscroll > 15 || hw->crtc.select > 31 ||
+        hw->crtc.line > 4126 || hw->crtc.hsync_remaining > 16 ||
+        hw->crtc.beam_character > 1024 || hw->crtc.vsync_lines > 4)
+        return GX4000_STATE_FIELD;
+    for (unsigned i = 0; i < 16; ++i)
+        if (hw->crtc.carry[i] > 16)
+            return GX4000_STATE_FIELD;
     if (hw->psg.selected > 15 || hw->psg.envelope_step > 15 ||
         hw->psg.envelope_attack > 15 || hw->psg.noise_counter > 31 ||
         hw->psg.interval_ticks > 84)
@@ -742,17 +752,79 @@ static gx4000_status validate_fields(const gx4000_hardware *hw)
         hw->psg.envelope_counter > 131070 ||
         hw->psg.sample_phase >= (uint32_t)GX4000_TICK_RATE)
         return GX4000_STATE_FIELD;
+    if (hw->psg.mix_sum > 1242360 || hw->psg.mix_sum < -1242360)
+        return GX4000_STATE_FIELD;
+
+    /* Fidelity and determinism bounds. */
+    if (hw->video_mode > 3 || hw->pad[0] > 0x3f || hw->pad[1] > 0x3f)
+        return GX4000_STATE_FIELD;
+    if (hw->crtc.column > 256 || hw->crtc.vsync_count > 15 ||
+        hw->crtc.start > 0x3fff || hw->crtc.start_row > 4126 ||
+        hw->crtc.next_split_address > 0x3fff)
+        return GX4000_STATE_FIELD;
+    if (hw->irq_scanlines > 51 || hw->irq_vsync_delay > 2)
+        return GX4000_STATE_FIELD;
+    if (hw->asic.split_address > 0x3fff || hw->asic.lock_progress > 15 ||
+        hw->asic.rmr2 > 31 || hw->asic.dma_enabled > 7 ||
+        hw->asic.dma_pending > 7 || hw->asic.dma_irq > 0x70 ||
+        hw->asic.dma_delay > 8)
+        return GX4000_STATE_FIELD;
+
+    /* Relational checks: every stored tick is at or before the machine's own
+     * free-running tick count, and a pending DMA delay implies a pending
+     * channel for the bit scan to find. */
+    if (hw->crtc.retrace_tick > ticks || hw->crtc.frame_start > ticks ||
+        hw->raster_irq.asserted > ticks ||
+        hw->raster_irq.acknowledged > ticks || hw->pending.tick > ticks ||
+        hw->released.tick > ticks)
+        return GX4000_STATE_FIELD;
+    for (unsigned i = 0; i < GX4000_TRACE_LENGTH; ++i)
+        if (hw->trace[i].tick > ticks)
+            return GX4000_STATE_FIELD;
+    if (hw->raster_irq.line > 4126 || hw->raster_irq.character > 255)
+        return GX4000_STATE_FIELD;
+    if (hw->asic.dma_delay != 0 && hw->asic.dma_pending == 0)
+        return GX4000_STATE_FIELD;
+    return GX4000_OK;
+}
+
+/* Boolean fields are one byte on the wire and must be exactly 0 or 1. The
+ * descriptor table marks them by their max of 1; read_payload converts
+ * value != 0 afterwards. asic.dma[i].prescaler_written is a boolean inside the
+ * DMA blob, so it is checked through the blob's descriptor. */
+static gx4000_status validate_boolean_bytes(const uint8_t *bytes)
+{
+    for (size_t i = 0; i < STATE_DESCRIPTOR_COUNT; ++i) {
+        const state_descriptor *field = &state_descriptors[i];
+        if (field->max != 1)
+            continue;
+        const size_t per_element = field->size / field->count;
+        for (size_t element = 0; element < field->count; ++element)
+            for (size_t byte = 0; byte < per_element; ++byte)
+                if (bytes[field->offset + element * field->stride + byte] > 1)
+                    return GX4000_STATE_FIELD;
+    }
+    const state_descriptor *dma = find_state_descriptor("asic.dma");
+    if (dma != NULL) {
+        for (unsigned i = 0; i < GX4000_DMA_CHANNELS; ++i)
+            if (bytes[dma->offset + i * dma->stride + 10] > 1)
+                return GX4000_STATE_FIELD;
+    }
     return GX4000_OK;
 }
 
 /* Validate one untrusted payload into the scratch. The envelope (size, magic,
  * version, payload size, CRC-32 and digest) is checked by gx4000_load_state
  * before this runs; this function handles the fields only. It never mutates the
- * live machine: read_payload fills the calloc'd scratch and validate_fields
- * rejects. The live commit happens only after this returns GX4000_OK. */
+ * live machine: the raw boolean bytes and every bound are checked before
+ * read_payload fills the calloc'd scratch, and the live commit happens only
+ * after this returns GX4000_OK. */
 static gx4000_status parse_and_validate(const uint8_t *bytes,
                                         gx4000_hardware *scratch)
 {
+    const gx4000_status raw = validate_boolean_bytes(bytes);
+    if (raw != GX4000_OK)
+        return raw;
     read_payload(bytes, scratch);
     return validate_fields(scratch);
 }
