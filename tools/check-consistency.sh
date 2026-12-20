@@ -138,6 +138,31 @@ want 'CMake io-counter equivalence' "$(ere_count "$f" 'gx4000_io_counter_equival
 want 'CMake io-counter boundaries' "$(ere_count "$f" 'gx4000_io_counter_boundaries COMMAND io_counter_diagnostic boundaries')" 1
 want 'CMake io-counter machine source' "$(ere_count "$f" 'src/io_counter.c')" 1
 
+# --- Section: state save contract -------------------------------------------
+# The size, format version and magic are the release-facing compatibility
+# contract. Pin the value, not only the name, so a table edit that changes the
+# total cannot pass; the tests prove the serializer and the pins agree.
+want 'gx4000.h state size' \
+    "$(exact_count include/geeks4k/gx4000.h 'GX4000_STATE_SIZE = 1323676')" 1
+want 'src/state.c format version' \
+    "$(exact_count src/state.c 'STATE_FORMAT_VERSION = 1,')" 1
+want 'src/state.c magic' "$(ere_count src/state.c 'GX4KSTAT')" 1
+want 'CMake state source' "$(ere_count "$f" 'src/state.c')" 1
+want 'CMake state diagnostic target' "$(ere_count "$f" 'add_executable\(state_diagnostic')" 1
+for name in gx4000_state_round_trip gx4000_state_fresh gx4000_state_hostile \
+    gx4000_state_mid_frame gx4000_state_omit gx4000_state_size_pin \
+    gx4000_libretro_state; do
+    want "CMake $name" "$(ere_count "$f" "$name")" 1
+done
+want 'src/libretro.c serialize size' \
+    "$(exact_count src/libretro.c 'return GX4000_STATE_SIZE;')" 1
+want 'src/libretro.c serialization quirks' \
+    "$(ere_count src/libretro.c 'SET_SERIALIZATION_QUIRKS')" 0
+# Secondary check only: the tick-0 late-retrace test is the behavioral proof
+# that a successful restore clears the presentation cache.
+want 'src/libretro.c xrgb clear' \
+    "$(exact_count src/libretro.c 'memset(xrgb, 0, sizeof(xrgb));')" 3
+
 # --- Section: core info file -------------------------------------------------
 # The info file repeats what the core reports, so both sides are pinned.
 info=src/geeks4k_libretro.info
@@ -146,6 +171,8 @@ for line in 'display_name = "Amstrad - GX4000 (geeks4k)"' \
     want "$info line: $line" "$(exact_count $info "$line")" 1
 done
 want "$info display_name lines" "$(ere_count $info '^[[:space:]]*display_name')" 1
+want "$info savestate" "$(exact_count $info 'savestate = "true"')" 1
+want "$info savestate_features" "$(exact_count $info 'savestate_features = "basic"')" 1
 for line in '.library_name = "geeks4k",' '.valid_extensions = "cpr",'; do
     want "src/libretro.c line: $line" "$(exact_count src/libretro.c "$line")" 1
 done
