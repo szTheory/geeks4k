@@ -144,6 +144,15 @@ void gx4000_diagnostic_io_counter_report(const gx4000 *machine,
  * or a NULL out-pointer. */
 bool gx4000_diagnostic_state_field(const char *name, size_t *offset, size_t *size);
 
+/* Test-only omission hook: the next save skips the named descriptor, leaving
+ * the caller's prefill in that byte range so a silently missing field becomes
+ * observable. A NULL name clears the hook; an unknown name is refused and
+ * leaves the hook unchanged. Never set in a production path. */
+bool gx4000_diagnostic_state_omit(const char *name);
+size_t gx4000_diagnostic_state_field_count(void);
+/* The descriptor name at index, or NULL past the end. */
+const char *gx4000_diagnostic_state_field_name(size_t index);
+
 uint8_t gx4000_diagnostic_ram(const gx4000 *machine, uint16_t address);
 uint64_t gx4000_diagnostic_ticks(const gx4000 *machine);
 size_t gx4000_diagnostic_fetches(const gx4000 *machine, gx4000_fetch *out);

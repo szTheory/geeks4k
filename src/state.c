@@ -257,6 +257,39 @@ static const state_descriptor *find_state_descriptor(const char *name)
     return NULL;
 }
 
+/* The test-only omission hook. It is one static pointer; a save pays one null
+ * check to resolve the offset, and the descriptor writes only compare that
+ * offset while the hook is set. It is never set in a production path. */
+static const char *state_omit_name;
+
+/* The payload-relative offset of the omitted descriptor, or SIZE_MAX when no
+ * hook is set. The lookup runs once per save, only while the hook is set. */
+static size_t state_omit_offset(void)
+{
+    if (state_omit_name == NULL)
+        return SIZE_MAX;
+    const state_descriptor *field = find_state_descriptor(state_omit_name);
+    return field == NULL ? SIZE_MAX : field->offset;
+}
+
+bool gx4000_diagnostic_state_omit(const char *name)
+{
+    if (name != NULL && find_state_descriptor(name) == NULL)
+        return false;
+    state_omit_name = name;
+    return true;
+}
+
+size_t gx4000_diagnostic_state_field_count(void)
+{
+    return STATE_DESCRIPTOR_COUNT;
+}
+
+const char *gx4000_diagnostic_state_field_name(size_t index)
+{
+    return index < STATE_DESCRIPTOR_COUNT ? state_descriptors[index].name : NULL;
+}
+
 bool gx4000_diagnostic_state_field(const char *name, size_t *offset, size_t *size)
 {
     if (name == NULL || offset == NULL || size == NULL)
@@ -290,8 +323,12 @@ static void read_fetch(const uint8_t *in, size_t *at, gx4000_fetch *fetch)
 }
 
 /* The payload order is fixed: Z80, machine scalars, RAM, ASIC, CRTC scalars,
- * pixels[0], pixels[1], PSG, PPI. */
-static void write_payload(const gx4000 *machine, uint8_t *out)
+ * pixels[0], pixels[1], PSG, PPI. omit_offset is the payload-relative offset of
+ * the one descriptor the test-only omission hook names, or SIZE_MAX. The guard
+ * is one integer comparison per descriptor, so a save without the hook costs no
+ * per-descriptor name comparison. */
+static void write_payload(const gx4000 *machine, uint8_t *out,
+                          size_t omit_offset)
 {
     const gx4000_hardware *hw = &machine->hw;
     const z80_t *cpu = &hw->cpu;
@@ -300,201 +337,391 @@ static void write_payload(const gx4000 *machine, uint8_t *out)
     const gx4000_psg *psg = &hw->psg;
     size_t at = 0;
 
-    put_u16be(out + at, cpu->step);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->step);
     at += 2;
-    put_u16be(out + at, cpu->addr);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->addr);
     at += 2;
-    out[at++] = cpu->dlatch;
-    out[at++] = cpu->opcode;
-    out[at++] = cpu->hlx_idx;
-    out[at++] = cpu->prefix_active ? 1 : 0;
-    put_u64be(out + at, cpu->pins);
+    if (omit_offset != at)
+        out[at] = cpu->dlatch;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = cpu->opcode;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = cpu->hlx_idx;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = cpu->prefix_active ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        put_u64be(out + at, cpu->pins);
     at += 8;
-    put_u64be(out + at, cpu->int_bits);
+    if (omit_offset != at)
+        put_u64be(out + at, cpu->int_bits);
     at += 8;
-    put_u16be(out + at, cpu->pc);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->pc);
     at += 2;
-    put_u16be(out + at, cpu->af);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->af);
     at += 2;
-    put_u16be(out + at, cpu->bc);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->bc);
     at += 2;
-    put_u16be(out + at, cpu->de);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->de);
     at += 2;
-    put_u16be(out + at, cpu->hl);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->hl);
     at += 2;
-    put_u16be(out + at, cpu->ix);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->ix);
     at += 2;
-    put_u16be(out + at, cpu->iy);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->iy);
     at += 2;
-    put_u16be(out + at, cpu->wz);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->wz);
     at += 2;
-    put_u16be(out + at, cpu->sp);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->sp);
     at += 2;
-    put_u16be(out + at, cpu->ir);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->ir);
     at += 2;
-    put_u16be(out + at, cpu->af2);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->af2);
     at += 2;
-    put_u16be(out + at, cpu->bc2);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->bc2);
     at += 2;
-    put_u16be(out + at, cpu->de2);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->de2);
     at += 2;
-    put_u16be(out + at, cpu->hl2);
+    if (omit_offset != at)
+        put_u16be(out + at, cpu->hl2);
     at += 2;
-    out[at++] = cpu->im;
-    out[at++] = cpu->iff1 ? 1 : 0;
-    out[at++] = cpu->iff2 ? 1 : 0;
+    if (omit_offset != at)
+        out[at] = cpu->im;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = cpu->iff1 ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = cpu->iff2 ? 1 : 0;
+    at += 1;
 
-    put_u64be(out + at, hw->pins);
+    if (omit_offset != at)
+        put_u64be(out + at, hw->pins);
     at += 8;
-    put_u64be(out + at, hw->ticks);
+    if (omit_offset != at)
+        put_u64be(out + at, hw->ticks);
     at += 8;
-    out[at++] = hw->upper_bank;
-    out[at++] = hw->lower_rom ? 1 : 0;
-    out[at++] = hw->upper_rom ? 1 : 0;
-    out[at++] = hw->video_mode;
-    out[at++] = hw->pen;
-    out[at++] = (uint8_t)hw->irq_scanlines;
-    out[at++] = (uint8_t)hw->irq_vsync_delay;
-    out[at++] = hw->pad[0];
-    out[at++] = hw->pad[1];
-    out[at++] = hw->pause ? 1 : 0;
-    out[at++] = hw->fetch_pending ? 1 : 0;
-    write_fetch(out, &at, &hw->pending);
-    write_fetch(out, &at, &hw->released);
-    out[at++] = (uint8_t)hw->fetched;
-    for (size_t i = 0; i < GX4000_TRACE_LENGTH; ++i) {
-        if (i < hw->fetched)
-            write_fetch(out, &at, &hw->trace[i]);
-        else {
-            const gx4000_fetch zero = {0, 0, 0};
-            write_fetch(out, &at, &zero);
-        }
+    if (omit_offset != at)
+        out[at] = hw->upper_bank;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = hw->lower_rom ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = hw->upper_rom ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = hw->video_mode;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = hw->pen;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = (uint8_t)hw->irq_scanlines;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = (uint8_t)hw->irq_vsync_delay;
+    at += 1;
+    if (omit_offset != at) {
+        out[at] = hw->pad[0];
+        out[at + 1] = hw->pad[1];
     }
-    put_u64be(out + at, hw->raster_irq.frame_start);
-    at += 8;
-    put_u64be(out + at, hw->raster_irq.asserted);
-    at += 8;
-    put_u64be(out + at, hw->raster_irq.acknowledged);
-    at += 8;
-    put_u16be(out + at, (uint16_t)hw->raster_irq.line);
     at += 2;
-    put_u16be(out + at, (uint16_t)hw->raster_irq.character);
+    if (omit_offset != at)
+        out[at] = hw->pause ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = hw->fetch_pending ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        put_u64be(out + at, hw->pending.tick);
+    at += 8;
+    if (omit_offset != at)
+        put_u16be(out + at, hw->pending.address);
     at += 2;
+    if (omit_offset != at)
+        out[at] = hw->pending.opcode;
+    at += 1;
+    if (omit_offset != at)
+        put_u64be(out + at, hw->released.tick);
+    at += 8;
+    if (omit_offset != at)
+        put_u16be(out + at, hw->released.address);
+    at += 2;
+    if (omit_offset != at)
+        out[at] = hw->released.opcode;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = (uint8_t)hw->fetched;
+    at += 1;
+    if (omit_offset != at) {
+        for (size_t i = 0; i < GX4000_TRACE_LENGTH; ++i) {
+            if (i < hw->fetched)
+                write_fetch(out, &at, &hw->trace[i]);
+            else {
+                const gx4000_fetch zero = {0, 0, 0};
+                write_fetch(out, &at, &zero);
+            }
+        }
+    } else {
+        at += (size_t)GX4000_TRACE_LENGTH * 11;
+    }
+    if (omit_offset != at) {
+        put_u64be(out + at, hw->raster_irq.frame_start);
+        at += 8;
+        put_u64be(out + at, hw->raster_irq.asserted);
+        at += 8;
+        put_u64be(out + at, hw->raster_irq.acknowledged);
+        at += 8;
+        put_u16be(out + at, (uint16_t)hw->raster_irq.line);
+        at += 2;
+        put_u16be(out + at, (uint16_t)hw->raster_irq.character);
+        at += 2;
+    } else {
+        at += 28;
+    }
 
-    memcpy(out + at, hw->ram, sizeof(hw->ram));
+    if (omit_offset != at)
+        memcpy(out + at, hw->ram, sizeof(hw->ram));
     at += sizeof(hw->ram);
 
-    for (unsigned i = 0; i < GX4000_SPRITE_COUNT; ++i) {
-        put_u16be(out + at, asic->sprite[i].x);
-        at += 2;
-        put_u16be(out + at, asic->sprite[i].y);
-        at += 2;
-        out[at++] = asic->sprite[i].magnification;
+    if (omit_offset != at) {
+        for (unsigned i = 0; i < GX4000_SPRITE_COUNT; ++i) {
+            put_u16be(out + at, asic->sprite[i].x);
+            at += 2;
+            put_u16be(out + at, asic->sprite[i].y);
+            at += 2;
+            out[at++] = asic->sprite[i].magnification;
+        }
+    } else {
+        at += GX4000_SPRITE_COUNT * 5;
     }
-    memcpy(out + at, asic->tiles, sizeof(asic->tiles));
+    if (omit_offset != at)
+        memcpy(out + at, asic->tiles, sizeof(asic->tiles));
     at += sizeof(asic->tiles);
-    for (unsigned i = 0; i < 32; ++i) {
-        put_u16be(out + at, asic->ink[i]);
-        at += 2;
+    if (omit_offset != at) {
+        for (unsigned i = 0; i < 32; ++i) {
+            put_u16be(out + at, asic->ink[i]);
+            at += 2;
+        }
+    } else {
+        at += 32 * 2;
     }
-    out[at++] = asic->lock_progress;
-    out[at++] = asic->unlocked ? 1 : 0;
-    out[at++] = asic->rmr2;
-    out[at++] = asic->pri;
-    out[at++] = asic->split_line;
-    put_u16be(out + at, asic->split_address);
+    if (omit_offset != at)
+        out[at] = asic->lock_progress;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->unlocked ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->rmr2;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->pri;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->split_line;
+    at += 1;
+    if (omit_offset != at)
+        put_u16be(out + at, asic->split_address);
     at += 2;
-    out[at++] = asic->sscr;
-    out[at++] = asic->ivr;
-    out[at++] = asic->raster_pending ? 1 : 0;
-    out[at++] = asic->raster_acknowledged ? 1 : 0;
-    for (unsigned i = 0; i < GX4000_DMA_CHANNELS; ++i) {
-        put_u16be(out + at, asic->dma[i].address);
-        at += 2;
-        put_u16be(out + at, asic->dma[i].loop_address);
-        at += 2;
-        put_u16be(out + at, asic->dma[i].loops);
-        at += 2;
-        put_u16be(out + at, asic->dma[i].pause);
-        at += 2;
-        out[at++] = asic->dma[i].prescaler;
-        out[at++] = asic->dma[i].prescaler_count;
-        out[at++] = asic->dma[i].prescaler_written ? 1 : 0;
+    if (omit_offset != at)
+        out[at] = asic->sscr;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->ivr;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->raster_pending ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->raster_acknowledged ? 1 : 0;
+    at += 1;
+    if (omit_offset != at) {
+        for (unsigned i = 0; i < GX4000_DMA_CHANNELS; ++i) {
+            put_u16be(out + at, asic->dma[i].address);
+            at += 2;
+            put_u16be(out + at, asic->dma[i].loop_address);
+            at += 2;
+            put_u16be(out + at, asic->dma[i].loops);
+            at += 2;
+            put_u16be(out + at, asic->dma[i].pause);
+            at += 2;
+            out[at++] = asic->dma[i].prescaler;
+            out[at++] = asic->dma[i].prescaler_count;
+            out[at++] = asic->dma[i].prescaler_written ? 1 : 0;
+        }
+    } else {
+        at += GX4000_DMA_CHANNELS * 11;
     }
-    out[at++] = (uint8_t)asic->dma_delay;
-    out[at++] = asic->dma_enabled;
-    out[at++] = asic->dma_pending;
-    out[at++] = asic->dma_irq;
+    if (omit_offset != at)
+        out[at] = (uint8_t)asic->dma_delay;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->dma_enabled;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->dma_pending;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = asic->dma_irq;
+    at += 1;
 
-    memcpy(out + at, crtc->reg, sizeof(crtc->reg));
+    if (omit_offset != at)
+        memcpy(out + at, crtc->reg, sizeof(crtc->reg));
     at += sizeof(crtc->reg);
-    out[at++] = (uint8_t)crtc->select;
-    put_u16be(out + at, (uint16_t)crtc->column);
+    if (omit_offset != at)
+        out[at] = (uint8_t)crtc->select;
+    at += 1;
+    if (omit_offset != at)
+        put_u16be(out + at, (uint16_t)crtc->column);
     at += 2;
-    put_u16be(out + at, (uint16_t)crtc->line);
+    if (omit_offset != at)
+        put_u16be(out + at, (uint16_t)crtc->line);
     at += 2;
-    out[at++] = crtc->vsync ? 1 : 0;
-    out[at++] = (uint8_t)crtc->vsync_count;
-    out[at++] = (uint8_t)crtc->hsync_remaining;
-    put_u16be(out + at, (uint16_t)crtc->start);
+    if (omit_offset != at)
+        out[at] = crtc->vsync ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = (uint8_t)crtc->vsync_count;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = (uint8_t)crtc->hsync_remaining;
+    at += 1;
+    if (omit_offset != at)
+        put_u16be(out + at, (uint16_t)crtc->start);
     at += 2;
-    put_u16be(out + at, (uint16_t)crtc->start_row);
+    if (omit_offset != at)
+        put_u16be(out + at, (uint16_t)crtc->start_row);
     at += 2;
-    put_u16be(out + at, crtc->next_split_address);
+    if (omit_offset != at)
+        put_u16be(out + at, crtc->next_split_address);
     at += 2;
-    out[at++] = crtc->split_pending ? 1 : 0;
-    out[at++] = crtc->hscroll;
-    memcpy(out + at, crtc->carry, sizeof(crtc->carry));
+    if (omit_offset != at)
+        out[at] = crtc->split_pending ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = crtc->hscroll;
+    at += 1;
+    if (omit_offset != at)
+        memcpy(out + at, crtc->carry, sizeof(crtc->carry));
     at += sizeof(crtc->carry);
-    out[at++] = (uint8_t)crtc->front;
-    put_u64be(out + at, crtc->frame_number);
+    if (omit_offset != at)
+        out[at] = (uint8_t)crtc->front;
+    at += 1;
+    if (omit_offset != at)
+        put_u64be(out + at, crtc->frame_number);
     at += 8;
-    put_u64be(out + at, crtc->frame_start);
+    if (omit_offset != at)
+        put_u64be(out + at, crtc->frame_start);
     at += 8;
-    out[at++] = crtc->armed ? 1 : 0;
-    out[at++] = crtc->retraced ? 1 : 0;
-    put_u16be(out + at, (uint16_t)crtc->beam_character);
+    if (omit_offset != at)
+        out[at] = crtc->armed ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = crtc->retraced ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        put_u16be(out + at, (uint16_t)crtc->beam_character);
     at += 2;
-    put_u32be(out + at, (uint32_t)crtc->beam_row);
+    if (omit_offset != at)
+        put_u32be(out + at, (uint32_t)crtc->beam_row);
     at += 4;
-    out[at++] = (uint8_t)crtc->vsync_lines;
-    put_u32be(out + at, (uint32_t)crtc->vsync_rows);
+    if (omit_offset != at)
+        out[at] = (uint8_t)crtc->vsync_lines;
+    at += 1;
+    if (omit_offset != at)
+        put_u32be(out + at, (uint32_t)crtc->vsync_rows);
     at += 4;
-    put_u64be(out + at, crtc->retrace_tick);
+    if (omit_offset != at)
+        put_u64be(out + at, crtc->retrace_tick);
     at += 8;
 
-    memcpy(out + at, crtc->pixels[0], GX4000_FRAME_BYTES);
+    if (omit_offset != at)
+        memcpy(out + at, crtc->pixels[0], GX4000_FRAME_BYTES);
     at += GX4000_FRAME_BYTES;
-    memcpy(out + at, crtc->pixels[1], GX4000_FRAME_BYTES);
+    if (omit_offset != at)
+        memcpy(out + at, crtc->pixels[1], GX4000_FRAME_BYTES);
     at += GX4000_FRAME_BYTES;
 
-    memcpy(out + at, psg->reg, sizeof(psg->reg));
+    if (omit_offset != at)
+        memcpy(out + at, psg->reg, sizeof(psg->reg));
     at += sizeof(psg->reg);
-    out[at++] = psg->selected;
-    for (unsigned i = 0; i < 3; ++i) {
-        put_u16be(out + at, psg->tone_counter[i]);
-        at += 2;
+    if (omit_offset != at)
+        out[at] = psg->selected;
+    at += 1;
+    if (omit_offset != at) {
+        for (unsigned i = 0; i < 3; ++i) {
+            put_u16be(out + at, psg->tone_counter[i]);
+            at += 2;
+        }
+    } else {
+        at += 3 * 2;
     }
-    for (unsigned i = 0; i < 3; ++i)
-        out[at++] = psg->tone_high[i] ? 1 : 0;
-    put_u32be(out + at, psg->noise_lfsr);
+    if (omit_offset != at) {
+        for (unsigned i = 0; i < 3; ++i)
+            out[at++] = psg->tone_high[i] ? 1 : 0;
+    } else {
+        at += 3;
+    }
+    if (omit_offset != at)
+        put_u32be(out + at, psg->noise_lfsr);
     at += 4;
-    out[at++] = psg->noise_counter;
-    out[at++] = psg->noise_prescale ? 1 : 0;
-    put_u32be(out + at, psg->envelope_counter);
+    if (omit_offset != at)
+        out[at] = psg->noise_counter;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = psg->noise_prescale ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        put_u32be(out + at, psg->envelope_counter);
     at += 4;
-    out[at++] = psg->envelope_step;
-    out[at++] = psg->envelope_attack;
-    out[at++] = psg->envelope_holding ? 1 : 0;
-    put_u32be(out + at, psg->sample_phase);
+    if (omit_offset != at)
+        out[at] = psg->envelope_step;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = psg->envelope_attack;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = psg->envelope_holding ? 1 : 0;
+    at += 1;
+    if (omit_offset != at)
+        put_u32be(out + at, psg->sample_phase);
     at += 4;
-    put_u32be(out + at, (uint32_t)psg->mix_sum);
+    if (omit_offset != at)
+        put_u32be(out + at, (uint32_t)psg->mix_sum);
     at += 4;
-    out[at++] = (uint8_t)psg->interval_ticks;
+    if (omit_offset != at)
+        out[at] = (uint8_t)psg->interval_ticks;
+    at += 1;
 
-    out[at++] = hw->ppi.a;
-    out[at++] = hw->ppi.c;
-    out[at++] = hw->ppi.control;
+    if (omit_offset != at)
+        out[at] = hw->ppi.a;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = hw->ppi.c;
+    at += 1;
+    if (omit_offset != at)
+        out[at] = hw->ppi.control;
+    at += 1;
 
     (void)at;
 }
@@ -840,7 +1067,7 @@ gx4000_status gx4000_save_state(const gx4000 *machine, void *buffer, size_t size
     put_u32be(bytes + 8, STATE_FORMAT_VERSION);
     put_u32be(bytes + 12, STATE_PAYLOAD_BYTES);
     put_u64be(bytes + 16, machine->cart_digest);
-    write_payload(machine, bytes + STATE_HEADER_BYTES);
+    write_payload(machine, bytes + STATE_HEADER_BYTES, state_omit_offset());
     put_u32be(bytes + STATE_HEADER_BYTES + STATE_PAYLOAD_BYTES,
               crc32_ieee(bytes, STATE_HEADER_BYTES + STATE_PAYLOAD_BYTES));
     return GX4000_OK;

@@ -807,6 +807,75 @@ static void fresh(void)
     free(resaved);
 }
 
+/* Pre-fill the buffer with 0x5A and confirm the named descriptor's range is
+ * untouched by a save with the omission hook set, while a control save differs.
+ * A control that also equals the sentinel cannot prove anything, so it exits
+ * loudly instead of passing. */
+static void expect_omitted_range(gx4000 *machine, const char *name,
+                                 uint8_t *omitted, uint8_t *control)
+{
+    size_t offset = 0, size = 0;
+    CHECK(gx4000_diagnostic_state_field(name, &offset, &size));
+    memset(omitted, 0x5A, GX4000_STATE_SIZE);
+    CHECK(gx4000_diagnostic_state_omit(name));
+    CHECK(gx4000_save_state(machine, omitted, GX4000_STATE_SIZE) == GX4000_OK);
+    CHECK(gx4000_diagnostic_state_omit(NULL));
+    CHECK(gx4000_save_state(machine, control, GX4000_STATE_SIZE) == GX4000_OK);
+
+    bool sentinel = true, differs = false;
+    for (size_t i = 0; i < size; ++i) {
+        if (omitted[offset + i] != 0x5A)
+            sentinel = false;
+        if (control[offset + i] != 0x5A)
+            differs = true;
+    }
+    CHECK(sentinel);
+    if (!differs) {
+        fprintf(stderr,
+                "SENTINEL COLLISION: control save of %s equals 0x5A across "
+                "%zu bytes\n", name, size);
+        exit(EXIT_FAILURE);
+    }
+}
+
+/* The omission hook makes a silently missing field observable: the omitted
+ * field's byte range keeps the caller's prefill, the control save differs, and
+ * restoring the omitted state is refused. */
+static void omit(void)
+{
+    const fixture image = state_fixture();
+    gx4000 *machine = boot(&image);
+    CHECK(gx4000_advance(machine, 1024));
+
+    uint8_t *omitted = malloc(GX4000_STATE_SIZE);
+    uint8_t *control = malloc(GX4000_STATE_SIZE);
+    CHECK(omitted != NULL && control != NULL);
+
+    /* The descriptor count and names come from the serializer's table. */
+    CHECK(gx4000_diagnostic_state_field_count() > 0);
+    CHECK(strcmp(gx4000_diagnostic_state_field_name(0), "z80.step") == 0);
+    CHECK(gx4000_diagnostic_state_field_name(
+              gx4000_diagnostic_state_field_count()) == NULL);
+    /* An unknown name is refused and leaves the hook cleared. */
+    CHECK(gx4000_diagnostic_state_omit(NULL));
+    CHECK(!gx4000_diagnostic_state_omit("no.such.field"));
+
+    expect_omitted_range(machine, "z80.step", omitted, control);
+
+    /* The omitted step is 0x5A5A, past the decoder's 1708 bound, so a restore
+     * into a fresh same-cartridge machine is refused. */
+    gx4000 *fresh = gx4000_create();
+    CHECK(fresh != NULL);
+    CHECK(gx4000_load(fresh, image.bytes, image.size) == GX4000_OK);
+    CHECK(gx4000_load_state(fresh, omitted, GX4000_STATE_SIZE) ==
+          GX4000_STATE_FIELD);
+    gx4000_destroy(fresh);
+
+    free(omitted);
+    free(control);
+    gx4000_destroy(machine);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "size-pin") == 0)
@@ -817,6 +886,8 @@ int main(int argc, char **argv)
         hostile();
     else if (argc == 2 && strcmp(argv[1], "fresh") == 0)
         fresh();
+    else if (argc == 2 && strcmp(argv[1], "omit") == 0)
+        omit();
     else
         CHECK(false);
     return EXIT_SUCCESS;
