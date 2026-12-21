@@ -1,6 +1,10 @@
 /* mkdtemp and rmdir are POSIX. Strict C11 hides them, so opt into the host
- * interface explicitly: _DARWIN_C_SOURCE on macOS, _DEFAULT_SOURCE on glibc. */
-#if defined(__APPLE__)
+ * interface explicitly: _DARWIN_C_SOURCE on macOS, _DEFAULT_SOURCE on glibc.
+ * MSVC provides neither, so the Windows branch uses _mkdir, _rmdir and a
+ * temporary name built under TEMP; see make_temp_directory below. */
+#if defined(_WIN32)
+#define _CRT_SECURE_NO_WARNINGS 1
+#elif defined(__APPLE__)
 #define _DARWIN_C_SOURCE 1
 #else
 #define _DEFAULT_SOURCE 1
@@ -10,9 +14,18 @@
 #include "diagnostic.h"
 #include "fixture.h"
 
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#if defined(_WIN32)
+#include <direct.h>
+#include <process.h>
+#else
 #include <unistd.h>
+#endif
 
 enum { CAPTURE_LINES = 64, CAPTURE_WIDTH = 384 };
 
@@ -887,6 +900,45 @@ static void write_filled_file(const char *path, size_t size)
     CHECK(fclose(file) == 0);
 }
 
+/* A temporary directory both POSIX and MSVC can create. The POSIX form takes
+ * a template ending in XXXXXX and calls mkdtemp; the Windows form builds a
+ * unique name under TEMP and creates it with _mkdir. Returns the path, or
+ * NULL on failure. */
+static char *make_temp_directory(char *path, size_t capacity)
+{
+#if defined(_WIN32)
+    const char *temp = getenv("TEMP");
+    if (temp == NULL || temp[0] == '\0')
+        temp = getenv("TMP");
+    if (temp == NULL || temp[0] == '\0')
+        return NULL;
+    for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+        const unsigned value = (unsigned)_getpid() * 2654435761u + attempt;
+        (void)snprintf(path, capacity, "%s\\geeks4k-io-counter-%08x", temp,
+                       value);
+        if (_mkdir(path) == 0)
+            return path;
+        if (errno != EEXIST)
+            return NULL;
+    }
+    return NULL;
+#else
+    if (snprintf(path, capacity, "/tmp/geeks4k-io-counter.XXXXXX") >=
+        (int)capacity)
+        return NULL;
+    return mkdtemp(path);
+#endif
+}
+
+static int remove_temp_directory(const char *path)
+{
+#if defined(_WIN32)
+    return _rmdir(path);
+#else
+    return rmdir(path);
+#endif
+}
+
 /* Call the shared validator and size-aware reader directly, so the run-mode
  * boundaries are exercised even though a 10000-frame run is too slow to pin. */
 static void boundaries(void)
@@ -899,8 +951,8 @@ static void boundaries(void)
     CHECK(!parse_frames("10001", &frames));
     CHECK(!parse_frames("", &frames));
 
-    char directory[] = "/tmp/geeks4k-io-counter.XXXXXX";
-    CHECK(mkdtemp(directory) != NULL);
+    char directory[512];
+    CHECK(make_temp_directory(directory, sizeof(directory)) != NULL);
     char small[512];
     char full[512];
     char large[512];
@@ -933,7 +985,7 @@ static void boundaries(void)
     remove(full);
     remove(large);
     remove(empty);
-    rmdir(directory);
+    remove_temp_directory(directory);
 }
 
 static void self_check(void)
