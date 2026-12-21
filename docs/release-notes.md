@@ -10,15 +10,21 @@ cartridges only.
 
 ## What changed since 0.11.0
 
+0.15.0 contains the CRTC/VSYNC changes and save states.
+
 - The picture is now a fixed 768x272 canvas with border, at aspect 177:136.
 - The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
 - A screen blanked after the first picture now shows border colour.
 - Native frames are now 768x272 with a stride of 2304.
 - A started VSYNC pulse is now counted to its width, and the CRTC frame end no
-  longer cuts it short. PPI port B reads differently there and after R7, R9 or
-  R3 writes during a pulse, the pulse under way at reset lasts past register
-  setup, and the raster interrupt counter resynchronises only as a pulse
-  starts.
+  longer cuts it short. PPI port B reads differently during a VSYNC pulse and
+  after R7, R9 or R3 writes during a pulse; the pulse under way at reset lasts
+  past register setup, and the raster interrupt counter resynchronises only on
+  a VSYNC rising edge.
+- The type-3 CRTC read mux on BExx/BFxx is now modelled, so programs that read
+  those ports can behave differently.
+- Save states are now available for manual save and load. The state is a fixed
+  1,323,676 bytes with format version 1.
 - Each 48 kHz sound sample is now the average of the AY output over its
   interval, so high tones are quieter: in the measured highest tone, power
   above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total
@@ -65,6 +71,14 @@ total power, and low tones and constant levels keep their amplitude.
 The reference is an ideal box average, not a GX4000 recording. Audio has never
 been listened to, so how the quieter high tones sound is not known. The level
 table is unchanged.
+
+## Save states
+
+Save states are manual save and load only. The state is a fixed 1,323,676
+bytes with format version 1, and any other format version is refused. There is
+no cross-version migration and no core-side compression. Rewind, runahead and
+netplay are not claimed, and the core info file applies the `basic` save-state
+level.
 
 ## What the bundle contains
 
