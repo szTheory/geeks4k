@@ -188,7 +188,8 @@ expect_reject 'README affirms the reference-derived measurement' \
 expect_reject 'guide affirms the reference-derived measurement' \
     'docs/playtest.md does not say: were not measured on hardware' \
     'edit docs/playtest.md "s/were not measured/were measured/"'
-expect_reject 'README claims 0.14.0 contains the changes' '0.14.0 release claim: README.md or docs/playtest.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains these changes." >>README.md'
+expect_reject 'README claims 0.14.0 contains the changes' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains these changes." >>README.md'
+expect_reject 'notes claim 0.15.0 contains the counter' '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter' 'printf "%s\n" "0.15.0 contains the I/O counter." >>docs/release-notes.md'
 expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
 expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'

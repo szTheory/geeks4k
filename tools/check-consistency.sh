@@ -394,15 +394,20 @@ norm README.md | grep -qF -- 'none was measured on GX4000 hardware' ||
 norm "$guide" | grep -qF -- 'were not measured on hardware' ||
     fail 'docs/playtest.md does not say: were not measured on hardware'
 # The 0.14.0 files predate these source changes, so refuse a sentence that
-# claims 0.14.0 contains them. The word must follow 0.14.0 in the same sentence
-# and introduce an affirmative object; the guide's negated "do not contain
-# either change" sentence and its "The bundle includes a core" line must not
-# match, and neither may.
-release_claim='0\.14\.0[^.]*(contains|includes)[^.]*(changes|either change|Phase 3[45]|CRTC|VSYNC)'
-for f in README.md "$guide"; do
+# claims 0.14.0 contains them. The 0.15.0 files carry the CRTC/VSYNC work and
+# save states but not the I/O/ASIC counter, so refuse a 0.15.0 counter claim
+# too. The version must precede an affirmative verb and an object in the same
+# sentence; the guide's negated "is not in this bundle" sentence and its
+# "The bundle includes a core" line must not match, and neither may.
+release_claim_014='0\.14\.0[^.]*(contains|includes)[^.]*(changes|either change|Phase 3[45]|CRTC|VSYNC|counter|I/O|save states?)'
+release_claim_015='0\.15\.0[^.]*(contains|includes)[^.]*(counter|I/O|ASIC counter)'
+for f in README.md "$guide" "$notes"; do
     [ -f "$f" ] || continue
-    if norm "$f" | grep -Eiq -- "$release_claim"; then
-        fail '0.14.0 release claim: README.md or docs/playtest.md claims 0.14.0 contains the changes'
+    if norm "$f" | grep -Eiq -- "$release_claim_014"; then
+        fail '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes'
+    fi
+    if norm "$f" | grep -Eiq -- "$release_claim_015"; then
+        fail '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter'
     fi
 done
 if [ -f "$notes" ] && [ -n "$version" ]; then
