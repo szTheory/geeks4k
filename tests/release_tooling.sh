@@ -172,6 +172,10 @@ for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms VSYNC measurement" "$f lacks the phrase: $length" \
         "${join}'s|CRTC 3/4 behaviour and was not measured|CRTC 3/4 behaviour and was measured|'"
 done
+# The notes pin the rising-edge rule; the sentence wraps, so join before editing.
+expect_reject 'notes lose the VSYNC rising-edge correction' \
+    'docs/release-notes.md lacks the phrase: resynchronises only on a VSYNC rising edge' \
+    "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/release-notes.md >docs/release-notes.md.joined && mv docs/release-notes.md.joined docs/release-notes.md && edit docs/release-notes.md 's/resynchronises only on a VSYNC rising edge/resynchronises as a pulse starts/'"
 for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms soft scroll measurement" "$f does not say the soft scroll behaviour is unmeasured" \
         "edit $f 's/None of the following soft scroll/All of the following soft scroll/'"

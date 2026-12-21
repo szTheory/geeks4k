@@ -364,6 +364,10 @@ for phrase in $phrases; do
     IFS='|'
 done
 IFS=$oldifs
+# The corrected notes sentence pins the rising-edge rule. The guide states the
+# same rule with a different subject, so this stays out of the shared list.
+norm "$notes" | grep -qF -- 'resynchronises only on a VSYNC rising edge' ||
+    fail "$notes lacks the phrase: resynchronises only on a VSYNC rising edge"
 # The phrase above would still match with the negation deleted.
 for f in "$guide" "$notes"; do
     [ -f "$f" ] || continue
