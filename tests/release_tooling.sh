@@ -79,6 +79,21 @@ mutation rejected for another reason: $1 (wanted: $2)"
     fi
 }
 
+# expect_ok NAME COMMAND: the mutated copy must still pass. Use it for a true
+# sentence the gate must not refuse, so a later tightening cannot start
+# refusing accurate prose.
+expect_ok() {
+    fresh_copy
+    if ! (cd "$copy" && eval "$2"); then
+        fail "mutation edit failed: $1"
+        return 0
+    fi
+    if ! (cd "$copy" && tools/check-consistency.sh >/dev/null 2>&1); then
+        failures="$failures
+true sentence refused: $1"
+    fi
+}
+
 expect_accept
 
 # A stale expression must not pass as a mutation.
@@ -98,6 +113,13 @@ expect_reject 'cmake definitions deleted' 'CMake geeks4k_libretro definition: fo
 expect_reject 'core suffixed literal' 'src/libretro.c quoted version literal: found 1, expected 0' 'edit src/libretro.c "s/GEEKS4K_VERSION,/\"$version-dev\",/"'
 expect_reject 'test two-number literal' 'tests/libretro_diagnostic.c quoted version literal: found 1, expected 0' 'edit tests/libretro_diagnostic.c "s/, GEEKS4K_VERSION)/, \"9.1\")/"'
 expect_reject 'cmake literal values' 'CMake geeks4k_libretro definition: found 0, expected 1' 'edit CMakeLists.txt "/target_compile_definitions/s/\${GEEKS4K_VERSION}/$version-dev/"'
+expect_reject 'cmake crtc-read registration deleted' 'CMake crtc-read registration: found 0, expected 1' 'edit CMakeLists.txt "/crtc-read/d"'
+expect_reject 'cmake vsync-edge case deleted' 'CMake vsync-edge case: found 0, expected 1' 'edit CMakeLists.txt "s/ vsync-edge//"'
+expect_reject 'cmake io-counter target deleted' 'CMake io-counter target: found 0, expected 1' 'edit CMakeLists.txt "/add_executable(io_counter_diagnostic/d"'
+expect_reject 'cmake io-counter self-check deleted' 'CMake io-counter self-check: found 0, expected 1' 'edit CMakeLists.txt "/gx4000_io_counter COMMAND io_counter_diagnostic self-check/d"'
+expect_reject 'cmake io-counter equivalence deleted' 'CMake io-counter equivalence: found 0, expected 1' 'edit CMakeLists.txt "/gx4000_io_counter_equivalence COMMAND io_counter_diagnostic equivalence/d"'
+expect_reject 'cmake io-counter boundaries deleted' 'CMake io-counter boundaries: found 0, expected 1' 'edit CMakeLists.txt "/gx4000_io_counter_boundaries COMMAND io_counter_diagnostic boundaries/d"'
+expect_reject 'cmake io-counter machine source removed' 'CMake io-counter machine source: found 0, expected 1' 'edit CMakeLists.txt "s/ src\/io_counter\.c//"'
 
 # ---- cartridge, guide, script and document sections ----
 
@@ -113,6 +135,8 @@ expect_reject 'README count word stale' 'README.md does not say: nine authored c
 expect_reject 'release notes count word stale' 'docs/release-notes.md does not say: nine authored cartridges' 'edit docs/release-notes.md "s/Nine authored cartridges/Five authored cartridges/"'
 expect_reject 'stage hard-codes a cartridge path' 'tools/stage-libretro.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/stage-libretro.sh'
 expect_reject 'package hard-codes a cartridge path' 'tools/package-playtest.sh hard-codes a cartridge name in a path' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/package-playtest.sh'
+expect_reject 'run-io-counter stops sourcing the list' 'run-io-counter sources the list: found 0, expected 1' 'edit tools/run-io-counter.sh "s/cartridges\.list/cartridges.lst/g"'
+expect_reject 'run-io-counter hard-codes a cartridge path' 'run-io-counter hard-codes a cartridge name in a path: found 1, expected 0' 'printf "%s\n" "ls /libretro-av.cpr" >>tools/run-io-counter.sh'
 expect_reject 'package stops naming a fixed member' 'does not name the archive member THIRD-PARTY-NOTICES.txt' 'edit tools/package-playtest.sh "/^[[:space:]]*#/!s/THIRD-PARTY-NOTICES\.txt/THIRD-PARTY-NOTICES.TXT/g"'
 expect_reject 'guide loses a required phrase' 'docs/playtest.md lacks the phrase: two-channel spacing' 'edit docs/playtest.md "s/two-channel spacing/two-channel gap/g"'
 expect_reject 'notes lose a required phrase' 'docs/release-notes.md lacks the phrase: two-channel spacing' 'edit docs/release-notes.md "s/two-channel spacing/two-channel gap/g"'
@@ -120,13 +144,13 @@ expect_reject 'guide loses the relock limit' 'docs/playtest.md lacks the phrase:
 expect_reject 'notes lose the relock limit' 'docs/release-notes.md lacks the phrase: ASIC relock' 'edit docs/release-notes.md "s/ASIC relock/relock/g"'
 expect_reject 'release notes deleted' 'docs/release-notes.md is missing' 'rm docs/release-notes.md'
 expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version $version_re/version $next/"'
-expect_reject 'guide Deck sentence changed alone' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/These $version_re files/These $next files/"'
-expect_reject 'notes Deck sentence changed alone' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/These $version_re files/These $next files/"'
+expect_reject 'guide Deck sentence changed alone' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/Deck QA ran these $version_re files/Deck QA ran these $next files/"'
+expect_reject 'notes Deck sentence changed alone' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/Deck QA ran these $version_re files/Deck QA ran these $next files/"'
 expect_reject 'guide bundle suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version_re,/geeks4k version $version-dev,/"'
 expect_reject 'guide core-label suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k core label" 'edit docs/playtest.md "s/geeks4k ($version_re)/geeks4k ($version-dev)/"'
 expect_reject 'notes document suffixed statement' "docs/release-notes.md version statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/version $version_re/version $version-dev/"'
-expect_reject 'guide Deck suffixed statement' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/These $version_re files/These $version-dev files/"'
-expect_reject 'notes Deck suffixed statement' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/These $version_re files/These $version-dev files/"'
+expect_reject 'guide Deck suffixed statement' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/Deck QA ran these $version_re files/Deck QA ran these $version-dev files/"'
+expect_reject 'notes Deck suffixed statement' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/Deck QA ran these $version_re files/Deck QA ran these $version-dev files/"'
 expect_reject 'runner loses a list name arm' 'has no arm for libretro-dma-list.cpr' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
 expect_reject 'stale outside-the-bundle sentence in the guide' 'docs/playtest.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>docs/playtest.md'
 expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>README.md'
@@ -136,7 +160,7 @@ expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'does not
 
 for f in docs/playtest.md docs/release-notes.md; do
     for phrase in 'soft scroll behaviour was measured' 'low three raster bits' \
-        'unresolved between emulators' '768x272' '177:136' 'have not been run on a Steam Deck' \
+        'unresolved between emulators' '768x272' '177:136' 'live pacing on this build is not yet measured' \
         'placement was not measured on hardware' \
         'loaded and unloaded two of its authored cartridges' \
         'DMA interrupt behaviour was measured' \
@@ -163,6 +187,10 @@ for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms VSYNC measurement" "$f lacks the phrase: $length" \
         "${join}'s|CRTC 3/4 behaviour and was not measured|CRTC 3/4 behaviour and was measured|'"
 done
+# The notes pin the rising-edge rule; the sentence wraps, so join before editing.
+expect_reject 'notes lose the VSYNC rising-edge correction' \
+    'docs/release-notes.md lacks the phrase: resynchronises only on a VSYNC rising edge' \
+    "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/release-notes.md >docs/release-notes.md.joined && mv docs/release-notes.md.joined docs/release-notes.md && edit docs/release-notes.md 's/resynchronises only on a VSYNC rising edge/resynchronises as a pulse starts/'"
 for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms soft scroll measurement" "$f does not say the soft scroll behaviour is unmeasured" \
         "edit $f 's/None of the following soft scroll/All of the following soft scroll/'"
@@ -171,6 +199,32 @@ expect_reject 'guide affirms interrupt measurement' 'docs/playtest.md does not s
 expect_reject 'README affirms interrupt measurement' 'README.md does not say: None of this DMA interrupt' 'edit README.md "s/None of this$/All of this/"'
 expect_reject 'README affirms soft scroll measurement' 'README.md does not say: None of this was measured' 'edit README.md "s/None of this was measured/All of this was measured/"'
 expect_reject 'README affirms placement measurement' 'README.md does not say: placement was not measured on hardware' 'edit README.md "s/placement was not measured on hardware/placement was measured on hardware/"'
+expect_reject 'README loses the reference-derived limits' 'README.md does not say: reference-derived' 'edit README.md "s/reference-derived//g"'
+expect_reject 'guide loses the reference-derived limits' 'docs/playtest.md does not say: reference-derived' 'edit docs/playtest.md "s/reference-derived//g"'
+expect_reject 'README affirms the reference-derived measurement' \
+    'README.md does not say: none was measured on GX4000 hardware' \
+    'edit README.md "s/none was measured on/each was measured on/"'
+expect_reject 'guide affirms the reference-derived measurement' \
+    'docs/playtest.md does not say: were not measured on hardware' \
+    'edit docs/playtest.md "s/were not measured/were measured/"'
+expect_reject 'README claims 0.14.0 contains the changes' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains these changes." >>README.md'
+expect_reject 'notes claim 0.15.0 contains the counter' '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter' 'printf "%s\n" "0.15.0 contains the I/O counter." >>docs/release-notes.md'
+expect_reject 'notes claim 0.14.0 contains save states' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains save states." >>docs/release-notes.md'
+expect_reject 'README claims 0.14.0 contains the counter' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains the counter." >>README.md'
+# The plural verb and the hyphenated and one-word noun forms are the variants
+# prose actually uses; each must be refused on its own.
+expect_reject 'guide claims 0.14.0 in the plural verb form' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "The 0.14.0 files contain save-state support." >>docs/playtest.md'
+expect_reject 'README claims 0.14.0 savestate support' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains savestate support." >>README.md'
+expect_reject 'notes claim 0.15.0 includes the counter' '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter' 'printf "%s\n" "The 0.15.0 files include the I/O counter." >>docs/release-notes.md'
+# A true sentence that negates the object must pass. Without these, a later
+# tightening could start refusing accurate prose and no case would notice.
+expect_ok 'a true negated 0.14.0 sentence is accepted' 'printf "%s\n" "0.14.0 contains no save states." >>README.md'
+expect_ok 'a true 0.15.0 sentence with a negated counter is accepted' 'printf "%s\n" "0.15.0 contains the CRTC/VSYNC changes and save states but not the I/O counter." >>docs/release-notes.md'
+# The guide states the rising-edge rule with its own subject; pin that clause
+# too, so flipping it is refused and not only the notes'.
+expect_reject 'guide loses the VSYNC rising-edge clause' \
+    'docs/playtest.md lacks the phrase: resynchronise the raster interrupt divider only on a VSYNC rising edge' \
+    "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/playtest.md >docs/playtest.md.joined && mv docs/playtest.md.joined docs/playtest.md && edit docs/playtest.md 's/resynchronise the raster interrupt divider only on a VSYNC rising edge/resynchronise the raster interrupt divider as a pulse starts/'"
 expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
 expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'
@@ -236,6 +290,8 @@ expect_reject 'package stops naming the info file' 'does not name the archive me
 
 # shellcheck source=tools/cartridges.list
 . "$source_root/tools/cartridges.list"
+cartridge_count=0
+for cart in $cartridges; do cartridge_count=$((cartridge_count + 1)); done
 core_name=geeks4k_libretro.so
 
 # Stand-ins live in a temp bin placed first on PATH of child commands only.
@@ -292,10 +348,11 @@ STUB
 fi
 printf 'release tooling: stand-ins used:%s\n' "${stand_ins:- none}"
 
-# fixture_dir DEST [OMIT]: core, diagnostic, build description and fixtures.
+# fixture_dir DEST [OMIT]: core, diagnostics, build description and fixtures.
 fixture_dir() {
     mkdir -p "$1"
-    cp "$build_dir/$core_name" "$build_dir/libretro_diagnostic" "$build_dir/playtest-build.txt" "$1/"
+    cp "$build_dir/$core_name" "$build_dir/libretro_diagnostic" \
+        "$build_dir/io_counter_diagnostic" "$build_dir/playtest-build.txt" "$1/"
     for cart in $cartridges; do
         if [ "$cart" != "${2:-}" ]; then
             cp "$build_dir/$cart" "$1/$cart"
@@ -303,10 +360,170 @@ fixture_dir() {
     done
 }
 
+# ---- counter wrapper -------------------------------------------------------
+
+# ioct_tree DIR: an isolated copy of tools/ with its own .local/, so the
+# wrapper's source root is the tree and the real source .local/ is untouched.
+ioct_tree() {
+    mkdir -p "$1"
+    cp -R "$source_root/tools" "$1/tools"
+    mkdir -p "$1/.local"
+}
+
+ioct_build=$work/ioct-build
+fixture_dir "$ioct_build"
+
+# A complete fixture directory prints one LABEL per listed name and RETAIL none.
+ioct_complete=$work/ioct-complete
+ioct_tree "$ioct_complete"
+status=0
+out=$("$ioct_complete/tools/run-io-counter.sh" "$ioct_build" 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper refused a complete fixture directory (status $status)"
+elif [ "$(printf '%s\n' "$out" | grep -c '^LABEL ')" -ne "$cartridge_count" ]; then
+    fail 'counter wrapper did not print one LABEL per listed name'
+elif ! printf '%s\n' "$out" | grep -q '^RETAIL none$'; then
+    fail 'counter wrapper did not print RETAIL none'
+elif ! printf '%s\n' "$out" | grep -q "^COUNTER-RUN format=1 cartridges=$cartridge_count frames=300 gating=none$"; then
+    fail 'counter wrapper printed a wrong trailer'
+elif [ "$(ls "$ioct_complete/.local/io-counter" | wc -l | tr -d ' ')" -ne "$cartridge_count" ]; then
+    fail 'counter wrapper did not write one log per authored cartridge'
+fi
+
+# A missing authored cartridge is refused by name and exits 1.
+ioct_missing_build=$work/ioct-missing-build
+fixture_dir "$ioct_missing_build" libretro-split.cpr
+ioct_missing=$work/ioct-missing
+ioct_tree "$ioct_missing"
+status=0
+out=$("$ioct_missing/tools/run-io-counter.sh" "$ioct_missing_build" 2>&1) || status=$?
+if [ "$status" -ne 1 ]; then
+    fail "counter wrapper did not refuse a missing cartridge with status 1 (status $status)"
+elif ! printf '%s\n' "$out" | grep -q 'libretro-split.cpr'; then
+    fail 'counter wrapper refusal did not name the missing cartridge'
+fi
+
+# An empty authored list is refused instead of printing cartridges=0.
+ioct_empty=$work/ioct-empty
+ioct_tree "$ioct_empty"
+edit "$ioct_empty/tools/cartridges.list" 's/^cartridges=".*"$/cartridges=""/'
+status=0
+out=$("$ioct_empty/tools/run-io-counter.sh" "$ioct_build" 2>&1) || status=$?
+if [ "$status" -ne 1 ] || ! printf '%s\n' "$out" | grep -q 'No cartridges to check'; then
+    fail "counter wrapper did not refuse an empty list with status 1 (status $status)"
+fi
+
+# Containment cases run from one isolated tree with its own .local/.
+ioct_contain=$work/ioct-contain
+ioct_tree "$ioct_contain"
+mkdir "$ioct_contain/outside"
+cp "$build_dir/libretro-av.cpr" "$ioct_contain/outside/target.cpr"
+
+# A retail path outside .local/ is refused without echoing it or writing a log.
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/outside/target.cpr" 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper treated an outside-.local refusal as an error (status $status)"
+elif ! printf '%s\n' "$out" | grep -q '^RETAIL refused reason=outside-local$'; then
+    fail 'counter wrapper did not refuse an outside-.local path with the neutral reason'
+elif printf '%s\n' "$out" | grep -Fq "$ioct_contain"; then
+    fail 'counter wrapper echoed the outside-.local path'
+fi
+[ ! -e "$ioct_contain/.local/io-counter/retail-1.log" ] ||
+    fail 'counter wrapper wrote a log for a refused outside-.local path'
+
+# A .local/ symlink whose target is outside .local/ is refused and writes no log.
+ln -s "$ioct_contain/outside/target.cpr" "$ioct_contain/.local/escape.cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/escape.cpr" 2>&1) || status=$?
+if [ "$status" -ne 0 ] || ! printf '%s\n' "$out" | grep -q '^RETAIL refused reason=symlink-escape$'; then
+    fail "counter wrapper did not refuse a .local symlink escape (status $status)"
+fi
+[ ! -e "$ioct_contain/.local/io-counter/retail-1.log" ] ||
+    fail 'counter wrapper wrote a log for a refused symlink escape'
+
+# A contained path that is a directory is refused with a neutral reason, and
+# neither the path nor the digest tool's stderr reaches the output.
+mkdir "$ioct_contain/.local/retail-dir.cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/retail-dir.cpr" --label dir-retail 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper treated a directory retail path as an error (status $status)"
+elif ! printf '%s\n' "$out" | grep -q '^RETAIL refused reason=not-readable$'; then
+    fail 'counter wrapper did not refuse a directory retail path with the neutral reason'
+elif printf '%s\n' "$out" | grep -Fq 'retail-dir'; then
+    fail 'counter wrapper echoed a directory retail path'
+fi
+[ ! -e "$ioct_contain/.local/io-counter/dir-retail.log" ] ||
+    fail 'counter wrapper wrote a log for a directory retail path'
+
+# A contained retail file produces a log and a LABEL with a 64-hex digest.
+cp "$build_dir/libretro-av.cpr" "$ioct_contain/.local/retail.cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/retail.cpr" --label retail-1 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper refused a contained retail file (status $status)"
+elif ! printf '%s\n' "$out" |
+    grep -Eq '^LABEL retail-1 sha256=[0-9a-f]{64} log=\.local/io-counter/retail-1\.log$'; then
+    fail 'counter wrapper did not print a contained retail LABEL with a 64-hex digest'
+fi
+[ -f "$ioct_contain/.local/io-counter/retail-1.log" ] ||
+    fail 'counter wrapper wrote no log for a contained retail file'
+
+# A contained retail basename with spaces and parentheses runs without echoing it.
+cp "$build_dir/libretro-av.cpr" "$ioct_contain/.local/My Game (Rev 1).cpr"
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/My Game (Rev 1).cpr" --label spaced 2>&1) || status=$?
+if [ "$status" -ne 0 ]; then
+    fail "counter wrapper refused a spaced contained retail filename (status $status)"
+elif ! printf '%s\n' "$out" | grep -Eq '^LABEL spaced sha256=[0-9a-f]{64} '; then
+    fail 'counter wrapper printed no LABEL for a spaced contained retail filename'
+elif printf '%s\n' "$out" | grep -Fq 'My Game'; then
+    fail 'counter wrapper echoed a spaced retail basename'
+elif printf '%s\n' "$out" | grep -Fq "$ioct_contain"; then
+    fail 'counter wrapper echoed a spaced retail path'
+fi
+
+# An invalid label and out-of-range frame counts are usage errors (status 2).
+status=0
+"$ioct_contain/tools/run-io-counter.sh" "$ioct_build" --label 'bad label' >/dev/null 2>&1 || status=$?
+[ "$status" -eq 2 ] || fail "counter wrapper did not refuse an invalid label with status 2 (status $status)"
+
+# A label equal to an authored cartridge name would overwrite that log, so it
+# is refused as a usage error before any run or LABEL is printed.
+status=0
+out=$("$ioct_contain/tools/run-io-counter.sh" "$ioct_build" \
+    --retail "$ioct_contain/.local/retail.cpr" --label libretro-av.cpr 2>&1) || status=$?
+if [ "$status" -ne 2 ]; then
+    fail "counter wrapper did not refuse an authored-name label with status 2 (status $status)"
+elif printf '%s\n' "$out" | grep -q '^LABEL '; then
+    fail 'counter wrapper wrote a LABEL for a label that collides with an authored log'
+fi
+for frames_case in 0 10001 abc; do
+    status=0
+    "$ioct_contain/tools/run-io-counter.sh" "$ioct_build" --frames "$frames_case" >/dev/null 2>&1 || status=$?
+    [ "$status" -eq 2 ] ||
+        fail "counter wrapper did not refuse --frames $frames_case with status 2 (status $status)"
+done
+
+# The run mode refuses an oversize file before attempting to load it. The
+# largest valid 32-bank container is 12 + 32 * (8 + 16384) = 524556 bytes, so
+# one byte more is refused by the size check, not by the parser.
+oversize=$work/ioct-oversize.cpr
+dd if=/dev/zero of="$oversize" bs=524557 count=1 2>/dev/null
+if "$build_dir/io_counter_diagnostic" run "$oversize" 1 >/dev/null 2>&1; then
+    fail 'io_counter_diagnostic accepted a 524557-byte cartridge'
+fi
+
 # (a) the runner on the real build directory.
 if out=$("$source_root/tools/run-libretro-checks.sh" "$build_dir/libretro_diagnostic" \
         "$build_dir/$core_name" "$build_dir" 2>&1 >/dev/null) &&
-   printf '%s\n' "$out" | tail -n 1 | grep -q '^libretro checks passed for 9 cartridges$'; then
+   printf '%s\n' "$out" | tail -n 1 | grep -q "^libretro checks passed for $cartridge_count cartridges$"; then
     :
 else
     fail 'runner did not pass on the real build directory'
@@ -332,7 +549,7 @@ mkdir "$extra_tree"
 cp -R "$source_root/tools" "$extra_tree/tools"
 edit "$extra_tree/tools/cartridges.list" 's/^\(cartridges=".*\)"$/\1 libretro-extra.cpr"/'
 extra_names=$(. "$extra_tree/tools/cartridges.list"; set -- $cartridges; printf '%s last=%s' "$#" "$(eval "printf '%s' \"\${$#}\"")")
-[ "$extra_names" = '10 last=libretro-extra.cpr' ] || fail "extra-name list shape wrong: $extra_names"
+[ "$extra_names" = "$((cartridge_count + 1)) last=libretro-extra.cpr" ] || fail "extra-name list shape wrong: $extra_names"
 fixture_dir "$work/runner-extra"
 printf 'dummy\n' >"$work/runner-extra/libretro-extra.cpr"
 status=0

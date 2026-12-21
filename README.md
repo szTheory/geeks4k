@@ -52,6 +52,14 @@ placement was not measured on hardware. A picture can take a few frames to
 settle after a sync change. R8 display skew, blanking, interlace, monitor roll
 and sync loss, and half-character HSYNC shifts are not modelled.
 
+The type-3 CRTC read map on BExx/BFxx, the eight-bit R12 width and the
+rising-edge-only VSYNC resynchronisation are reference-derived from ACCC 1.11
+and the emulator sources named in the test comments; none was measured on
+GX4000 hardware. Dynamic Status 1/2 bits, R12 page bits in the video path, the
+Plus floating-bus default and an IN side effect on BCxx/BDxx are not modelled.
+The I/O/ASIC counter is a source-checkout diagnostic: it reports what the
+authored cartridges exercise and cannot rank retail dependence by itself.
+
 Sound DMA runs all three channels in the order 0, 1, 2, without contention,
 each with load, pause with its prescaler, repeat, loop, no-op and stop. Its
 timing follows the Arnold V specification 1.4 and line counts reported from a

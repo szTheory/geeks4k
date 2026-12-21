@@ -12,7 +12,11 @@
 #define CHIPS_IMPL
 #include "third_party/z80.h"
 
-enum { FRAME_BYTES = GX4000_RGB_STRIDE * GX4000_VIDEO_HEIGHT };
+#include "machine.h"
+
+/* The project-owned decoder-step bound in machine.h cannot drift from the
+ * vendored header. Z80_M1_T4 exists only inside the CHIPS_IMPL block above. */
+_Static_assert(Z80_M1_T4 == GX4000_Z80_STEP_MAX, "decoder step domain");
 
 /* WAIT is high on three of every four ticks and released when
  * ticks & 3 == GX4000_WAIT_PHASE. The die-derived CPC 40010 sequencer releases
@@ -55,94 +59,6 @@ static const uint16_t legacy_ink[32] = {
     0x066, 0xf66, 0xf60, 0xf6f, 0x060, 0x06f, 0x660, 0x66f
 };
 
-typedef struct {
-    uint8_t reg[18];
-    unsigned select;
-    unsigned column;
-    unsigned line;
-    bool vsync;           /* A VSYNC pulse is in progress. */
-    unsigned vsync_count; /* Its line starts so far, modulo 16. */
-    unsigned hsync_remaining;
-    unsigned start;
-    unsigned start_row;
-    uint16_t next_split_address;
-    bool split_pending;
-    uint8_t hscroll;   /* Horizontal soft scroll latched for this line. */
-    uint8_t carry[16]; /* Unshifted pens of the previous character. */
-    unsigned front;
-    uint64_t frame_number;
-    uint64_t frame_start;
-    /* Monitor state. The CRTC frame reset leaves it alone. */
-    bool armed;               /* R1 and R6 have both been non-zero. */
-    bool retraced;            /* The beam has a vertical origin. */
-    unsigned beam_character;  /* Characters since HSYNC start. */
-    unsigned beam_row;        /* HSYNC starts since the vertical origin. */
-    unsigned vsync_lines;     /* Consecutive line starts with VSYNC high. */
-    unsigned vsync_rows;      /* HSYNC starts since the rising edge. */
-    uint64_t retrace_tick;
-    uint8_t pixels[2][FRAME_BYTES];
-} gx4000_crtc;
-
-typedef struct {
-    uint8_t reg[16];
-    uint8_t selected;
-    uint16_t tone_counter[3];
-    bool tone_high[3];
-    uint32_t noise_lfsr;
-    uint8_t noise_counter;
-    bool noise_prescale;
-    uint32_t envelope_counter;
-    uint8_t envelope_step;
-    uint8_t envelope_attack;
-    bool envelope_holding;
-    uint32_t sample_phase;
-    /* Box average of the mix over the current PCM interval. The worst case sum
-     * is 84 x 14790 = 1,242,360, far inside 32 bits. No save state exists
-     * (retro_serialize_size is 0), so these fields need no save code; a future
-     * save state must carry them. */
-    int32_t mix_sum;         /* Running sum of the mix over the interval. */
-    uint32_t interval_ticks; /* Ticks accumulated so far in the interval. */
-    int16_t mix;             /* Cached mixed output for the current tick. */
-    bool mix_stale;          /* The cached mix must be recomputed. */
-} gx4000_psg;
-
-typedef struct {
-    uint8_t a;
-    uint8_t c;
-    uint8_t control;
-} gx4000_ppi;
-
-typedef struct {
-    z80_t cpu;
-    uint64_t pins;
-    uint64_t ticks;
-    uint8_t ram[65536];
-    uint8_t upper_bank;
-    bool lower_rom;
-    bool upper_rom;
-    uint8_t video_mode;
-    uint8_t pen;
-    gx4000_asic asic;
-    unsigned irq_scanlines;
-    unsigned irq_vsync_delay;
-    gx4000_crtc crtc;
-    gx4000_psg psg;
-    gx4000_ppi ppi;
-    uint8_t pad[2];
-    bool pause;
-    bool fetch_pending; /* An M1 fetch is waiting for its release tick. */
-    gx4000_fetch pending;
-    gx4000_fetch released;
-    size_t fetched;
-    gx4000_fetch trace[GX4000_TRACE_LENGTH];
-    gx4000_raster_irq raster_irq;
-} gx4000_hardware;
-
-struct gx4000 {
-    cpr_cartridge *cart;
-    gx4000_hardware hw;
-};
-
 gx4000 *gx4000_create(void)
 {
     return calloc(1, sizeof(gx4000));
@@ -152,6 +68,7 @@ void gx4000_destroy(gx4000 *machine)
 {
     if (machine == NULL)
         return;
+    free(machine->hw.io_counter);
     free(machine->cart);
     free(machine);
 }
@@ -161,10 +78,16 @@ bool gx4000_reset(gx4000 *machine)
     if (machine->cart == NULL)
         return false;
     gx4000_hardware *hw = &machine->hw;
+    /* The counter pointer is a field in the block below, so preserve it across
+     * the memset: a reset keeps the counter enabled and restarts its counts. */
+    gx4000_io_counter *io_counter = hw->io_counter;
     /* The memset zeroes mix_sum, interval_ticks, mix and mix_stale with the
      * rest. Zero mix is the correct cached value for all-zero registers
      * because level[0] is 0. */
     memset(hw, 0, sizeof(*hw));
+    hw->io_counter = io_counter;
+    if (io_counter != NULL)
+        memset(io_counter, 0, sizeof(*io_counter));
     hw->lower_rom = true;
     hw->upper_rom = true;
     hw->upper_bank = 1;
@@ -188,6 +111,7 @@ gx4000_status gx4000_load(gx4000 *machine, const void *bytes, size_t size)
     if (status == GX4000_OK) {
         free(machine->cart);
         machine->cart = next;
+        machine->cart_digest = cpr_digest(next);
         gx4000_reset(machine);
     }
     return status;
@@ -250,6 +174,20 @@ static void ppi_drive_psg(gx4000_hardware *hw)
     gx4000_ppi *ppi = &hw->ppi;
     gx4000_psg *psg = &hw->psg;
     const uint8_t value = (ppi->control & 0x10) != 0 ? 0xff : ppi->a;
+    if (hw->io_counter != NULL) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        const unsigned kind = (ppi->control & 8) != 0 ? 4 : ppi->c >> 6;
+        gx4000_io_counter_psg_drive(hw->io_counter, kind, &context);
+        if (kind == 3)
+            /* Control bit 4 substitutes 0xFF, so key on the effective value. */
+            gx4000_io_counter_ay(hw->io_counter, GX4000_IO_AY_SELECT,
+                                 value & 15, &context);
+        else if (kind == 2)
+            gx4000_io_counter_ay(hw->io_counter, GX4000_IO_AY_DATA,
+                                 psg->selected, &context);
+    }
     if ((ppi->control & 8) != 0)
         return;
     switch (ppi->c >> 6) {
@@ -265,6 +203,14 @@ static void ppi_drive_psg(gx4000_hardware *hw)
 static void ppi_write(gx4000_hardware *hw, unsigned reg, uint8_t value)
 {
     gx4000_ppi *ppi = &hw->ppi;
+    /* Register 1 falls through to default and does nothing, but the access is
+     * still counted; this is the only place the PPI write bucket moves. */
+    if (hw->io_counter != NULL) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        gx4000_io_counter_ppi_write(hw->io_counter, reg, &context);
+    }
     switch (reg) {
     case 0:
         ppi->a = value;
@@ -293,6 +239,12 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
 {
     const gx4000_ppi *ppi = &hw->ppi;
     const gx4000_psg *psg = &hw->psg;
+    if (hw->io_counter != NULL) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        gx4000_io_counter_ppi_read(hw->io_counter, reg, &context);
+    }
     if (reg == 2)
         return ppi->c;
     if (reg == 1)
@@ -315,15 +267,83 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
     return 0xff;
 }
 
+/* Type-3 (AMS40489) CRTC read mux. The low three bits of the selected
+ * register choose one of eight sources, so every five-bit register number
+ * aliases into this table: R4/R20 read R12, R0/R8 read R16, R2/R10 read
+ * Status 1, R3/R11 read Status 2, R6/R14 read R14 and R7/R31 read R15.
+ * ACCC 1.11 section 21.2.3 (p. 247) and Kevin Thacker's Plus notes agree.
+ * R12 keeps all eight bits: bits 7-6 are display page bits on CRTC 3/4
+ * (ACCC 1.11 section 20.5, p. 245). R14 is six-bit; R13, R15 and R17 are
+ * eight-bit. R16/R17 are the light-pen latches and read zero because this
+ * core models no light pen. Status 1 bit 6 is always 1; Status 2 bit 4 is
+ * always 1 and bit 6 always 0 (ACCC 1.11 section 21.3.4); their dynamic bits
+ * are not modelled in this slice. The 0xFF returned for other ports is a
+ * current limitation, not hardware truth. R12 video paging, the Plus
+ * floating-bus default and the BCxx/BDxx read side effect are out of scope.
+ * Reference-derived, not measured on hardware. */
+static uint8_t crtc_read(const gx4000_hardware *hw)
+{
+    const gx4000_crtc *crtc = &hw->crtc;
+    switch (crtc->select & 7) {
+    case 0: return 0;                    /* R16 light pen high */
+    case 1: return 0;                    /* R17 light pen low */
+    case 2: return 0x40;                 /* R10 Status 1: bit 6 always 1 */
+    case 3: return 0x10;                 /* R11 Status 2: bit 4 always 1 */
+    case 4: return crtc->reg[12];        /* R12 display start high, page bits kept */
+    case 5: return crtc->reg[13];        /* R13 display start low */
+    case 6: return crtc->reg[14] & 0x3f; /* R14 cursor high, bits 7-6 read 0 */
+    default: return crtc->reg[15];       /* R15 cursor low */
+    }
+}
+
 static uint8_t port_read(const gx4000_hardware *hw, uint16_t port)
 {
+    gx4000_io_counter *counter = hw->io_counter;
+    if (counter != NULL) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        gx4000_io_counter_port_read(counter, port, &context);
+        /* Mirror the decode below: bit 11 clear hands the access to the PPI,
+         * so a CRTC read is counted only when the PPI branch does not win. */
+        if ((port & 0x0800) != 0 && (port & 0x4000) == 0) {
+            const unsigned r1r0 = (port >> 8) & 3;
+            if (r1r0 == 2 || r1r0 == 3) /* &BExx and &BFxx both read select */
+                gx4000_io_counter_crtc_read(counter, hw->crtc.select & 7,
+                                            &context);
+        }
+    }
     if ((port & 0x0800) == 0)
         return ppi_read(hw, (port >> 8) & 3);
+    if ((port & 0x4000) == 0) {
+        const unsigned r1r0 = (port >> 8) & 3;
+        if (r1r0 == 2 || r1r0 == 3) /* &BExx and &BFxx both read the select */
+            return crtc_read(hw);
+    }
     return 0xff;
 }
 
 static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
 {
+    gx4000_io_counter *counter = hw->io_counter;
+    if (counter != NULL) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        gx4000_io_counter_port_write(counter, port, &context);
+        if ((port & 0xc000) == 0x4000)
+            gx4000_io_counter_gate_array(counter, value, &context);
+        if ((port & 0x2000) == 0)
+            gx4000_io_counter_upper_bank(counter, &context);
+        if ((port & 0x4000) == 0) {
+            const unsigned r1r0 = (port >> 8) & 3;
+            if (r1r0 == 0)
+                gx4000_io_counter_crtc_select(counter, value, &context);
+            else if (r1r0 == 1)
+                gx4000_io_counter_crtc_write(counter, hw->crtc.select, value,
+                                             &context);
+        }
+    }
     if ((port & 0xc000) == 0x4000)
         gate_array_write(hw, value);
     if ((port & 0x2000) == 0)
@@ -486,7 +506,7 @@ static void retrace(gx4000_hardware *hw, unsigned row)
         crtc->front ^= 1;
         ++crtc->frame_number;
     }
-    memset(crtc->pixels[crtc->front ^ 1u], 0, FRAME_BYTES);
+    memset(crtc->pixels[crtc->front ^ 1u], 0, GX4000_FRAME_BYTES);
 }
 
 /* Called as each CRTC line starts. The VSYNC pulse follows ACCC 1.11 sections
@@ -494,10 +514,20 @@ static void retrace(gx4000_hardware *hw, unsigned row)
  * starts; R7 and R9 writes and the CRTC frame wrap then leave it alone; it ends
  * when a 4-bit count of its lines matches R3 bits 4-7, read live, so 0 means 16
  * and a width already passed wraps the count. This is documented CRTC
- * behaviour, not measured on hardware by this project. Returns true as a pulse
- * starts, which is what the raster interrupt counter resynchronises to. */
+ * behaviour, not measured on hardware by this project. Returns true only on a
+ * 0 -> 1 edge, which is what the raster interrupt counter resynchronises to: a
+ * pulse that ends and restarts on the same line still restarts its state, but
+ * it no longer re-arms the 52-line divider. The rising-edge-only resync is
+ * reference-derived (MAME and CPCEC restart the pulse but resync the gate array
+ * only on a level edge), not measured on hardware. ACCC 1.11 section 27.2 could
+ * be read as re-arming on the internal restart, but no reference implements
+ * that and the 26-line processing window makes it unlikely for a same-line
+ * width of at most 16. On the 0.14.0 source the same-line moved=32/r3=0x0E case
+ * raised its first raster interrupt at 309 instead of 293, and the width-8
+ * moved=31/r3=0x8E case at 301 instead of 293. */
 static bool clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
 {
+    const bool was_high = crtc->vsync;
     if (crtc->vsync) {
         crtc->vsync_count = (crtc->vsync_count + 1) & 15;
         if (crtc->vsync_count == crtc->reg[3] >> 4)
@@ -506,7 +536,7 @@ static bool clock_vsync_pulse(gx4000_crtc *crtc, unsigned character_height)
     if (!crtc->vsync && crtc->line == (crtc->reg[7] & 127) * character_height) {
         crtc->vsync = true;
         crtc->vsync_count = 0;
-        return true;
+        return !was_high;
     }
     return false;
 }
@@ -575,9 +605,22 @@ static void clock_crtc(gx4000_hardware *hw)
         retrace(hw, 0);
     if (crtc->hsync_remaining != 0 && --crtc->hsync_remaining == 0)
         clock_irq_divider(hw);
+    /* The clock runs a channel exactly when dma_delay is 1 before the call;
+     * most calls only decrement the delay. */
+    const bool dma_slot = hw->asic.dma_delay == 1;
     uint16_t load;
-    if (gx4000_asic_dma_clock(&hw->asic, hw->ram, &load))
+    const bool dma_loaded = gx4000_asic_dma_clock(&hw->asic, hw->ram, &load);
+    if (dma_loaded)
         psg_write(&hw->psg, load >> 8, (uint8_t)load);
+    if (hw->io_counter != NULL) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        if (dma_slot)
+            gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_SLOT, &context);
+        if (dma_loaded)
+            gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_LOAD, &context);
+    }
     if (crtc->hsync_remaining == 0 && crtc->column == crtc->reg[2]) {
         const unsigned width = crtc->reg[3] & 15;
         crtc->hsync_remaining = width == 0 ? 16 : width;
@@ -585,6 +628,15 @@ static void clock_crtc(gx4000_hardware *hw)
         ++crtc->beam_row;
         ++crtc->vsync_rows;
         gx4000_asic_dma_hsync(&hw->asic);
+        if (hw->io_counter != NULL) {
+            const gx4000_io_counter_context context = {
+                hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+            };
+            gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_LINE, &context);
+            if (hw->asic.dma_pending != 0)
+                gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_ACTIVE_LINE,
+                                      &context);
+        }
         if (hw->asic.pri != 0 && crtc->line == hw->asic.pri)
             raise_raster_irq(hw);
     }
@@ -616,16 +668,33 @@ static void clock_cpu(gx4000 *machine)
     if ((pins & (Z80_MREQ | Z80_RD)) == (Z80_MREQ | Z80_RD)) {
         const uint8_t data = memory_read(machine, address);
         Z80_SET_DATA(pins, data);
+        /* An M1 fetch also returns ASIC data; only a real data read counts. */
+        if (hw->io_counter != NULL && (pins & Z80_M1) == 0 &&
+            gx4000_asic_mapped(&hw->asic, address)) {
+            const gx4000_io_counter_context context = {
+                hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+            };
+            gx4000_io_counter_asic_read(hw->io_counter, address, &context);
+        }
         if ((pins & Z80_M1) != 0) {
             hw->pending = (gx4000_fetch){0, address, data};
             hw->fetch_pending = true;
         }
     } else if ((pins & (Z80_MREQ | Z80_WR)) == (Z80_MREQ | Z80_WR)) {
         const uint8_t data = Z80_GET_DATA(pins);
-        if (gx4000_asic_mapped(&hw->asic, address))
+        if (gx4000_asic_mapped(&hw->asic, address)) {
+            if (hw->io_counter != NULL) {
+                const gx4000_io_counter_context context = {
+                    hw->ticks, (unsigned)hw->fetched, hw->crtc.line,
+                    hw->asic.rmr2
+                };
+                gx4000_io_counter_asic_write(hw->io_counter, address,
+                                             &context);
+            }
             gx4000_asic_write(&hw->asic, address, data);
-        else
+        } else {
             hw->ram[address] = data;
+        }
     } else if ((pins & (Z80_IORQ | Z80_M1)) == (Z80_IORQ | Z80_M1)) {
         bool raster;
         const uint8_t vector = gx4000_asic_acknowledge(&hw->asic, &raster);
@@ -808,6 +877,44 @@ bool gx4000_get_frame(const gx4000 *machine, gx4000_frame *out)
         GX4000_RGB_STRIDE, crtc->frame_number
     };
     return true;
+}
+
+bool gx4000_diagnostic_io_counter_enable(gx4000 *machine)
+{
+    gx4000_io_counter *counter = machine->hw.io_counter;
+    if (counter == NULL) {
+        counter = calloc(1, sizeof(*counter));
+        if (counter == NULL)
+            return false;
+        machine->hw.io_counter = counter;
+    } else {
+        memset(counter, 0, sizeof(*counter));
+    }
+    return true;
+}
+
+void gx4000_diagnostic_io_counter_disable(gx4000 *machine)
+{
+    free(machine->hw.io_counter);
+    machine->hw.io_counter = NULL;
+}
+
+void gx4000_diagnostic_io_counter_reset(gx4000 *machine)
+{
+    if (machine->hw.io_counter != NULL)
+        memset(machine->hw.io_counter, 0, sizeof(*machine->hw.io_counter));
+}
+
+void gx4000_diagnostic_io_counter_report(const gx4000 *machine,
+                                         gx4000_io_counter_emit emit,
+                                         void *context)
+{
+    if (machine->hw.io_counter == NULL) {
+        emit(context, "IO-COUNTER format=1 enabled=0");
+        return;
+    }
+    gx4000_io_counter_report(machine->hw.io_counter, machine->hw.ticks, emit,
+                             context);
 }
 
 uint8_t gx4000_diagnostic_ram(const gx4000 *machine, uint16_t address)

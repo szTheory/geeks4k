@@ -23,7 +23,8 @@ enum {
     FRESH_PALETTE = 0x9006,
     UNMAPPED_RAM = 0x9007,
     REMAPPED_PALETTE = 0x9008,
-    INTERRUPT_COUNT = 0x9009
+    INTERRUPT_COUNT = 0x9009,
+    CRTC_READBACK = 0x9200
 };
 
 #define AY_CAPTURE_SAMPLES \
@@ -1963,6 +1964,124 @@ static void asic_test(void)
     gx4000_destroy(machine);
 }
 
+/* Emit a read of &BExx/&BFxx without re-selecting a register, so the read
+ * observes whatever the guest's last select left latched. */
+static void read_port(fixture *code, uint8_t high_port, uint16_t destination)
+{
+    const uint8_t instructions[] = {
+        0x01, 0x00, high_port,        /* LD BC,&Bx00 */
+        0xed, 0x78,                   /* IN A,(C) */
+        0x32, (uint8_t)destination, (uint8_t)(destination >> 8)
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+static fixture make_crtc_read_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+
+    /* Cold state: no select write, then the status entries. */
+    read_port(&code, 0xbf, CRTC_READBACK + 0);   /* select 0 -> R16 = 0 */
+    crtc_read(&code, 2, 0xbf, CRTC_READBACK + 1);/* 0x40 */
+    crtc_read(&code, 3, 0xbf, CRTC_READBACK + 2);/* 0x10 */
+
+    /* Distinctive values. */
+    crtc_write(&code, 8, 0xaa);
+    crtc_write(&code, 9, 0x55);
+    crtc_write(&code, 10, 0x11);
+    crtc_write(&code, 11, 0x22);
+    crtc_write(&code, 12, 0xc5);
+    crtc_write(&code, 13, 0xb4);
+    crtc_write(&code, 14, 0x15);
+    crtc_write(&code, 15, 0x67);
+
+    /* Alias table and both read ports. */
+    crtc_read(&code, 12, 0xbf, CRTC_READBACK + 3);   /* 0xc5 */
+    crtc_read(&code, 12, 0xbe, CRTC_READBACK + 4);   /* 0xc5 */
+    crtc_read(&code, 13, 0xbf, CRTC_READBACK + 5);   /* 0xb4 */
+    crtc_read(&code, 4,  0xbf, CRTC_READBACK + 6);   /* 0xc5 */
+    crtc_read(&code, 20, 0xbf, CRTC_READBACK + 7);   /* 0xc5 */
+    crtc_read(&code, 5,  0xbf, CRTC_READBACK + 8);   /* 0xb4 */
+    crtc_read(&code, 6,  0xbf, CRTC_READBACK + 9);   /* 0x15 */
+    crtc_read(&code, 7,  0xbf, CRTC_READBACK + 10);  /* 0x67 */
+    crtc_read(&code, 31, 0xbf, CRTC_READBACK + 11);  /* 0x67 */
+    crtc_read(&code, 0,  0xbf, CRTC_READBACK + 12);  /* 0x00 */
+    crtc_read(&code, 8,  0xbf, CRTC_READBACK + 13);  /* 0x00 */
+    crtc_read(&code, 1,  0xbf, CRTC_READBACK + 14);  /* 0x00 */
+    crtc_read(&code, 9,  0xbf, CRTC_READBACK + 15);  /* 0x00 */
+    crtc_read(&code, 2,  0xbf, CRTC_READBACK + 16);  /* 0x40 */
+    crtc_read(&code, 10, 0xbf, CRTC_READBACK + 17);  /* 0x40 */
+    crtc_read(&code, 3,  0xbf, CRTC_READBACK + 18);  /* 0x10 */
+    crtc_read(&code, 11, 0xbf, CRTC_READBACK + 19);  /* 0x10 */
+    crtc_read(&code, 0x2c, 0xbf, CRTC_READBACK + 20);/* 44 & 31 = 12 -> 0xc5 */
+    crtc_read(&code, 0xff, 0xbf, CRTC_READBACK + 21);/* 31 -> 0x67 */
+
+    /* Widths and read-only registers. */
+    crtc_write(&code, 14, 0xff);
+    crtc_read(&code, 14, 0xbf, CRTC_READBACK + 22);  /* 0x3f */
+    crtc_write(&code, 15, 0xff);
+    crtc_read(&code, 15, 0xbf, CRTC_READBACK + 23);  /* 0xff */
+    crtc_write(&code, 16, 0xff);
+    crtc_read(&code, 16, 0xbf, CRTC_READBACK + 24);  /* 0x00 */
+    crtc_write(&code, 17, 0xff);
+    crtc_read(&code, 17, 0xbf, CRTC_READBACK + 25);  /* 0x00 */
+
+    /* BCxx/BDxx and the two windows that must not be shadowed. */
+    out_byte(&code, 0xbc, 12);                       /* select R12 */
+    read_port(&code, 0xbc, CRTC_READBACK + 26);      /* 0xff */
+    read_port(&code, 0xbd, CRTC_READBACK + 27);      /* 0xff */
+    out_byte(&code, 0xf6, 0x55);                     /* PPI port C latch */
+    read_port(&code, 0xf6, CRTC_READBACK + 28);      /* 0x55, not 0xc5 */
+    read_port(&code, 0x7e, CRTC_READBACK + 29);      /* 0xff, not 0xc5 */
+
+    /* Unlock selects R14; re-select restores R12. */
+    crtc_write(&code, 14, 0x15);
+    map_asic(&code);
+    read_port(&code, 0xbe, CRTC_READBACK + 30);      /* 0x15 */
+    crtc_read(&code, 12, 0xbf, CRTC_READBACK + 31);  /* 0xc5 */
+
+    /* Relock (unlock with 0x00 in place of 0xcd) selects R16. */
+    const uint8_t relock[] = {
+        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0x00
+    };
+    for (size_t i = 0; i < sizeof(relock); ++i)
+        out_byte(&code, 0xbc, relock[i]);
+    read_port(&code, 0xbf, CRTC_READBACK + 32);      /* 0x00 */
+    crtc_read(&code, 12, 0xbf, CRTC_READBACK + 33);  /* 0xc5 */
+
+    store_byte(&code, CRTC_READBACK + 34, 0x5a);     /* done marker */
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static void crtc_read_test(void)
+{
+    static const uint8_t expected[] = {
+        0x00, 0x40, 0x10,
+        0xc5, 0xc5, 0xb4, 0xc5, 0xc5, 0xb4,
+        0x15, 0x67, 0x67, 0x00, 0x00, 0x00,
+        0x00, 0x40, 0x40, 0x10, 0x10,
+        0xc5, 0x67, 0x3f, 0xff,
+        0x00, 0x00, 0xff, 0xff,
+        0x55, 0xff, 0x15,
+        0xc5, 0x00, 0xc5
+    };
+    const fixture image = make_crtc_read_cartridge();
+    gx4000 *machine = boot(&image);
+    while (gx4000_diagnostic_ram(machine, CRTC_READBACK + 34) != 0x5a) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+    }
+    for (size_t i = 0; i < sizeof(expected); ++i)
+        CHECK(gx4000_diagnostic_ram(machine, (uint16_t)(CRTC_READBACK + i)) == expected[i]);
+    CHECK(!gx4000_diagnostic_asic_unlocked(machine)); /* after the relock */
+    gx4000_destroy(machine);
+}
+
 static void legacy_irq_test(void)
 {
     const fixture image = make_asic_cartridge(0, false);
@@ -2516,6 +2635,8 @@ int main(int argc, char **argv)
         asic_test();
     else if (strcmp(argv[1], "legacy-irq") == 0)
         legacy_irq_test();
+    else if (strcmp(argv[1], "crtc-read") == 0)
+        crtc_read_test();
     else if (strcmp(argv[1], "rom-select") == 0)
         rom_select_native_test(NULL);
     else if (strcmp(argv[1], "spectrum") == 0)

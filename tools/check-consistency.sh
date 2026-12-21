@@ -130,6 +130,38 @@ want 'CMake GEEKS4K_VERSION= lines' "$(ere_count "$f" 'GEEKS4K_VERSION=')" 2
 want 'CMake VERSION read' "$(exact_count "$f" 'file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" GEEKS4K_VERSION LIMIT_COUNT 1)')" 1
 want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSION')" 1
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
+want 'CMake crtc-read registration' "$(ere_count "$f" 'crtc-read')" 1
+want 'CMake vsync-edge case' "$(ere_count "$f" 'vsync-edge')" 1
+want 'CMake io-counter target' "$(ere_count "$f" 'add_executable\(io_counter_diagnostic')" 1
+want 'CMake io-counter self-check' "$(ere_count "$f" 'gx4000_io_counter COMMAND io_counter_diagnostic self-check')" 1
+want 'CMake io-counter equivalence' "$(ere_count "$f" 'gx4000_io_counter_equivalence COMMAND io_counter_diagnostic equivalence')" 1
+want 'CMake io-counter boundaries' "$(ere_count "$f" 'gx4000_io_counter_boundaries COMMAND io_counter_diagnostic boundaries')" 1
+want 'CMake io-counter machine source' "$(ere_count "$f" 'src/io_counter.c')" 1
+
+# --- Section: state save contract -------------------------------------------
+# The size, format version and magic are the release-facing compatibility
+# contract. Pin the value, not only the name, so a table edit that changes the
+# total cannot pass; the tests prove the serializer and the pins agree.
+want 'gx4000.h state size' \
+    "$(exact_count include/geeks4k/gx4000.h 'GX4000_STATE_SIZE = 1323676')" 1
+want 'src/state.c format version' \
+    "$(exact_count src/state.c 'STATE_FORMAT_VERSION = 1,')" 1
+want 'src/state.c magic' "$(ere_count src/state.c 'GX4KSTAT')" 1
+want 'CMake state source' "$(ere_count "$f" 'src/state.c')" 1
+want 'CMake state diagnostic target' "$(ere_count "$f" 'add_executable\(state_diagnostic')" 1
+for name in gx4000_state_round_trip gx4000_state_fresh gx4000_state_hostile \
+    gx4000_state_mid_frame gx4000_state_omit gx4000_state_size_pin \
+    gx4000_libretro_state; do
+    want "CMake $name" "$(ere_count "$f" "$name")" 1
+done
+want 'src/libretro.c serialize size' \
+    "$(exact_count src/libretro.c 'return GX4000_STATE_SIZE;')" 1
+want 'src/libretro.c serialization quirks' \
+    "$(ere_count src/libretro.c 'SET_SERIALIZATION_QUIRKS')" 0
+# Secondary check only: the tick-0 late-retrace test is the behavioral proof
+# that a successful restore clears the presentation cache.
+want 'src/libretro.c xrgb clear' \
+    "$(exact_count src/libretro.c 'memset(xrgb, 0, sizeof(xrgb));')" 3
 
 # --- Section: core info file -------------------------------------------------
 # The info file repeats what the core reports, so both sides are pinned.
@@ -139,6 +171,8 @@ for line in 'display_name = "Amstrad - GX4000 (geeks4k)"' \
     want "$info line: $line" "$(exact_count $info "$line")" 1
 done
 want "$info display_name lines" "$(ere_count $info '^[[:space:]]*display_name')" 1
+want "$info savestate" "$(exact_count $info 'savestate = "true"')" 1
+want "$info savestate_features" "$(exact_count $info 'savestate_features = "basic"')" 1
 for line in '.library_name = "geeks4k",' '.valid_extensions = "cpr",'; do
     want "src/libretro.c line: $line" "$(exact_count src/libretro.c "$line")" 1
 done
@@ -209,6 +243,19 @@ else
             [ "$name" != libretro-timing.cpr ] || fail "$list must not name the timing cartridge"
         done
     fi
+fi
+
+# --- Section: counter wrapper -------------------------------------------------
+# The wrapper sources the one authored list and must not hard-code a cartridge
+# path, so cartridges.list stays the single source of the bundle.
+wrapper=tools/run-io-counter.sh
+if [ ! -f "$wrapper" ]; then
+    fail "$wrapper is missing"
+else
+    want 'run-io-counter sources the list' \
+        "$(grep -v '^[[:space:]]*#' "$wrapper" 2>/dev/null | grep -Fc -- 'cartridges.list' || true)" 1
+    want 'run-io-counter hard-codes a cartridge name in a path' \
+        "$(grep -v '^[[:space:]]*#' "$wrapper" 2>/dev/null | grep -c '/libretro-' || true)" 0
 fi
 
 # --- Section: guide cartridge bullets ----------------------------------------
@@ -301,7 +348,7 @@ if [ -f "$guide" ]; then
     fi
 fi
 
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|live pacing on this build is not yet measured|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -317,6 +364,15 @@ for phrase in $phrases; do
     IFS='|'
 done
 IFS=$oldifs
+# The corrected notes sentence pins the rising-edge rule. The guide states the
+# same rule with a different subject, so this stays out of the shared list.
+norm "$notes" | grep -qF -- 'resynchronises only on a VSYNC rising edge' ||
+    fail "$notes lacks the phrase: resynchronises only on a VSYNC rising edge"
+# The guide states the same rule with a different subject. Pin it separately so
+# an edit that flips or drops the guide's clause is refused, not only the
+# notes'.
+norm "$guide" | grep -qF -- 'resynchronise the raster interrupt divider only on a VSYNC rising edge' ||
+    fail "$guide lacks the phrase: resynchronise the raster interrupt divider only on a VSYNC rising edge"
 # The phrase above would still match with the negation deleted.
 for f in "$guide" "$notes"; do
     [ -f "$f" ] || continue
@@ -332,6 +388,57 @@ for sentence in 'None of this DMA interrupt behaviour was measured' 'None of thi
     'placement was not measured on hardware'; do
     norm README.md | grep -qF -- "$sentence" || fail "README.md does not say: $sentence"
 done
+# The reference-derived limits are additive to the unmeasured sentences above.
+# README and the guide each carry their own phrase, so neither can silently
+# lose it; the shared guide-and-notes `phrases` list above stays untouched.
+norm README.md | grep -qF -- 'reference-derived' ||
+    fail 'README.md does not say: reference-derived'
+norm "$guide" | grep -qF -- 'reference-derived' ||
+    fail 'docs/playtest.md does not say: reference-derived'
+# The negation is the substance the phase added. Pin each document's phrase so
+# an edit that flips it to "measured" is refused, not only one that drops the
+# word reference-derived.
+norm README.md | grep -qF -- 'none was measured on GX4000 hardware' ||
+    fail 'README.md does not say: none was measured on GX4000 hardware'
+norm "$guide" | grep -qF -- 'were not measured on hardware' ||
+    fail 'docs/playtest.md does not say: were not measured on hardware'
+# The 0.14.0 files predate these source changes, so refuse a sentence that
+# claims 0.14.0 contains them. The 0.15.0 files carry the CRTC/VSYNC work and
+# save states but not the I/O/ASIC counter, so refuse a 0.15.0 counter claim
+# too.
+#
+# Sentence scope is load-bearing: norm() joins a document into one line, so a
+# bare grep lets one negated sentence excuse a false claim elsewhere. Each
+# candidate sentence is tested on its own.
+#
+# A true sentence that negates the object must pass — "0.14.0 contains no save
+# states", "0.15.0 contains the changes but not the I/O counter". The negation
+# is therefore matched inside the same sentence, word-bounded so "no" inside
+# "north" or "cannot" does not silence a real claim.
+#
+# The verb and noun forms are the ones prose actually uses: contain/contains,
+# include/includes, and save state / save-state / savestate. A bare "changes"
+# is deliberately absent — "0.14.0 contains bug fixes and other changes" is
+# true and must not be refused; only the release's own change names count.
+claim_014='0\.14\.0[^.]*(contains?|includes?)[^.]*((the|these|those) changes?|either change|phase 3[45]|crtc|vsync|counter|i/o|save[ -]?states?|savestates?)'
+claim_015='0\.15\.0[^.]*(contains?|includes?)[^.]*(counter|i/o|asic counter)'
+claim_neg='(^|[^a-z])(no|not|none|never|without)([^a-z]|$)'
+# Print every sentence that makes an affirmative claim.
+claim_sentences() {
+    norm "$1" | awk -v claim="$2" -v neg="$3" '
+        {
+            n = split(tolower($0), parts, /\. /)
+            for (i = 1; i <= n; i++)
+                if (parts[i] ~ claim && parts[i] !~ neg) print parts[i]
+        }'
+}
+for f in README.md "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    [ -z "$(claim_sentences "$f" "$claim_014" "$claim_neg")" ] ||
+        fail '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes'
+    [ -z "$(claim_sentences "$f" "$claim_015" "$claim_neg")" ] ||
+        fail '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter'
+done
 if [ -f "$notes" ] && [ -n "$version" ]; then
     version_statement "$notes" "This is geeks4k version $version_token_re\." \
         "This is geeks4k version $version." \
@@ -343,9 +450,9 @@ fi
 if [ -n "$version" ]; then
     for f in "$guide" "$notes"; do
         [ -f "$f" ] || continue
-        version_statement "$f" "These $version_token_re files have not been run on a Steam Deck" \
-            "These $version files have not been run on a Steam Deck" \
-            "$f has no statement: These $version files have not been run on a Steam Deck" \
+        version_statement "$f" "Deck QA ran these $version_token_re files on a Steam Deck" \
+            "Deck QA ran these $version files on a Steam Deck" \
+            "$f has no statement: Deck QA ran these $version files on a Steam Deck" \
             "$f Deck statement disagrees with VERSION ($version)"
     done
 fi
@@ -360,7 +467,7 @@ section() {
 for name in 768x272 177:136 'high tones are quieter'; do
     section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
         fail "$guide change list lacks: $name"
-    section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||
+    section "$notes" 'What changed since 0.11.0' | grep -qF -- "$name" ||
         fail "$notes change list lacks: $name"
 done
 

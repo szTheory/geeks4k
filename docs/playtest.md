@@ -1,16 +1,17 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.14.0, an experimental libretro core. With the
+This bundle is geeks4k version 0.15.0, an experimental libretro core. With the
 core and a cartridge loaded, the bottom left of RetroArch's menu should show
-`geeks4k (0.14.0)` after RetroArch's own version. The bundle includes a core
+`geeks4k (0.15.0)` after RetroArch's own version. The bundle includes a core
 info file, and with it installed RetroArch names the core
 `Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64 with GLIBC 2.14 or newer.
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
-interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.14.0 files
-have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
-1.22.2 on a virtual display, which shows nothing about speed, sound output or
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. Deck QA ran these 0.15.0 files on a Steam Deck on 2026-12-21: four titles
+showed a single uniform picture, two others played, and live pacing on this
+build is not yet measured. The release check runs the bundled cartridges in the project's
+headless libretro frontend, which shows nothing about speed, sound output or
 controllers. The Steam Deck steps below have not been tried with these files.
 
 ## Install on Steam Deck
@@ -25,9 +26,10 @@ controllers. The Steam Deck steps below have not been tried with these files.
    Close RetroArch. Copy `geeks4k_libretro.so` into the cores folder and
    `geeks4k_libretro.info` into the core info folder. If the core info folder
    holds a `core_info.cache` file, delete it, or RetroArch may keep showing the
-   core by filename. If the core info folder is not writable, skip both of
-   those; the core still loads. Start RetroArch and select the core under
-   **Main Menu → Load Core**.
+   core by filename. The core info file is what applies the `basic` save-state
+   level, so install it; if the core info folder is not writable, point
+   **Settings → Directory → Core Info** at a writable directory first. Start
+   RetroArch and select the core under **Main Menu → Load Core**.
 4. In **Main Menu → Load Content**, browse to an extracted `.cpr` file
    and select the current core if prompted. Use a folder RetroArch can read,
    such as Downloads. The bundled cartridges boot without a BIOS file.
@@ -40,9 +42,11 @@ for help locating the cores directory.
 ES-DE's bundled `gx4000` system defaults to Caprice32, so a fresh ES-DE setup
 launches a `.cpr` file with the wrong core. The entry below overrides that
 system by name and launches `geeks4k_libretro.so` instead. ES-DE does not read
-the core info file: `geeks4k_libretro.info` only changes the name RetroArch
-shows, and the core still loads without it. On the RetroArch Flatpak the core
-info directory is `/app/share/libretro/info`, which is read-only.
+the core info file: ES-DE does not read it, but RetroArch does, so install
+`geeks4k_libretro.info` in RetroArch's Core Info directory, because that file
+is what applies the `basic` save-state level. On the RetroArch Flatpak the core
+info directory is `/app/share/libretro/info`, which is read-only, so set a
+writable Core Info directory instead.
 
 1. Save the following as `~/ES-DE/custom_systems/es_systems.xml`, creating the
    `custom_systems` folder if it is missing. On a Steam Deck that is
@@ -271,12 +275,18 @@ exact build.
 
 ## Changes since the previous playtest bundle
 
+0.15.0 contains the CRTC/VSYNC changes and save states.
+
 - The picture is now a fixed 768x272 canvas with border, at aspect 177:136.
 - The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
 - A screen blanked after the first picture now shows border colour.
 - Native frames are now 768x272 with a stride of 2304.
 - A started VSYNC pulse is now counted to its width, so programs that read
   VSYNC or use the raster interrupt can behave differently.
+- The type-3 CRTC read mux on BExx/BFxx is now modelled, so programs that read
+  those ports can behave differently.
+- Save states are now available for manual save and load. The state is a fixed
+  1,323,676 bytes with format version 1.
 - Each 48 kHz sound sample is now the average of the AY output over its
   interval, so high tones are quieter: in the measured highest tone, power
   above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total
@@ -315,6 +325,21 @@ measured on hardware. Not modelled: R8 display skew, blanking, interlace,
 monitor roll and sync loss, and half-character HSYNC shifts.
 VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
 hardware.
+
+The 0.15.0 files in this bundle also read the type-3 CRTC mux on BExx/BFxx and
+resynchronise the raster interrupt divider only on a VSYNC rising edge. Both
+are reference-derived from ACCC 1.11 and emulator sources and were not measured
+on hardware. 0.15.0 contains the CRTC/VSYNC changes and save states.
+Dynamic CRTC Status 1/2 bits, R12 page bits in the video path, the Plus
+floating-bus default and an IN side effect on BCxx/BDxx are not modelled. The
+I/O/ASIC counter is compiled into the core but stays disabled unless a
+diagnostic enables it; this bundle does not enable it.
+
+Save states are manual save and load only. The state is a fixed 1,323,676
+bytes with format version 1, and any other format version is refused. There is
+no cross-version migration and no core-side compression. Rewind, runahead and
+netplay are not claimed, and the core info file applies the `basic` save-state
+level.
 
 The experimental build covers part of the stock console: a nominal PAL
 raster, a 768x272 picture with border, AY tones with noise and volume
@@ -360,8 +385,7 @@ CPC values and applying them to the GX4000 is an inference. Where memory and
 I/O accesses land within a stretched cycle is unverified. The release check
 uses the bundled cartridges in a headless Linux libretro frontend and supports
 no claim of commercial compatibility. Commercial game timing, physical display
-and audio pacing on a Steam Deck, exact hardware timing and save states remain
-open.
+and audio pacing on a Steam Deck, and exact hardware timing remain open.
 
 None of the following soft scroll behaviour was measured on hardware. Write
 timing is an inference from emulator behaviour: bits 0 to 3 are latched once per

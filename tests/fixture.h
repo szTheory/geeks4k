@@ -33,6 +33,8 @@ void put_little32(uint8_t *destination, uint32_t value);
 void append(fixture *output, const void *bytes, size_t size);
 void chunk(fixture *output, const char *name, const void *payload, size_t size);
 void crtc_write(fixture *code, uint8_t reg, uint8_t value);
+void crtc_read(fixture *code, uint8_t reg, uint8_t high_port,
+               uint16_t destination);
 void standard_sync(fixture *code);
 void out_byte(fixture *code, uint8_t high_port, uint8_t value);
 void ay_select(fixture *code, uint8_t reg);
