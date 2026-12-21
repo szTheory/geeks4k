@@ -348,7 +348,7 @@ if [ -f "$guide" ]; then
     fi
 fi
 
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|live pacing on this build is not yet measured|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -368,6 +368,11 @@ IFS=$oldifs
 # same rule with a different subject, so this stays out of the shared list.
 norm "$notes" | grep -qF -- 'resynchronises only on a VSYNC rising edge' ||
     fail "$notes lacks the phrase: resynchronises only on a VSYNC rising edge"
+# The guide states the same rule with a different subject. Pin it separately so
+# an edit that flips or drops the guide's clause is refused, not only the
+# notes'.
+norm "$guide" | grep -qF -- 'resynchronise the raster interrupt divider only on a VSYNC rising edge' ||
+    fail "$guide lacks the phrase: resynchronise the raster interrupt divider only on a VSYNC rising edge"
 # The phrase above would still match with the negation deleted.
 for f in "$guide" "$notes"; do
     [ -f "$f" ] || continue
@@ -400,19 +405,39 @@ norm "$guide" | grep -qF -- 'were not measured on hardware' ||
 # The 0.14.0 files predate these source changes, so refuse a sentence that
 # claims 0.14.0 contains them. The 0.15.0 files carry the CRTC/VSYNC work and
 # save states but not the I/O/ASIC counter, so refuse a 0.15.0 counter claim
-# too. The version must precede an affirmative verb and an object in the same
-# sentence; the guide's negated "is not in this bundle" sentence and its
-# "The bundle includes a core" line must not match, and neither may.
-release_claim_014='0\.14\.0[^.]*(contains|includes)[^.]*(changes|either change|Phase 3[45]|CRTC|VSYNC|counter|I/O|save states?)'
-release_claim_015='0\.15\.0[^.]*(contains|includes)[^.]*(counter|I/O|ASIC counter)'
+# too.
+#
+# Sentence scope is load-bearing: norm() joins a document into one line, so a
+# bare grep lets one negated sentence excuse a false claim elsewhere. Each
+# candidate sentence is tested on its own.
+#
+# A true sentence that negates the object must pass — "0.14.0 contains no save
+# states", "0.15.0 contains the changes but not the I/O counter". The negation
+# is therefore matched inside the same sentence, word-bounded so "no" inside
+# "north" or "cannot" does not silence a real claim.
+#
+# The verb and noun forms are the ones prose actually uses: contain/contains,
+# include/includes, and save state / save-state / savestate. A bare "changes"
+# is deliberately absent — "0.14.0 contains bug fixes and other changes" is
+# true and must not be refused; only the release's own change names count.
+claim_014='0\.14\.0[^.]*(contains?|includes?)[^.]*((the|these|those) changes?|either change|phase 3[45]|crtc|vsync|counter|i/o|save[ -]?states?|savestates?)'
+claim_015='0\.15\.0[^.]*(contains?|includes?)[^.]*(counter|i/o|asic counter)'
+claim_neg='(^|[^a-z])(no|not|none|never|without)([^a-z]|$)'
+# Print every sentence that makes an affirmative claim.
+claim_sentences() {
+    norm "$1" | awk -v claim="$2" -v neg="$3" '
+        {
+            n = split(tolower($0), parts, /\. /)
+            for (i = 1; i <= n; i++)
+                if (parts[i] ~ claim && parts[i] !~ neg) print parts[i]
+        }'
+}
 for f in README.md "$guide" "$notes"; do
     [ -f "$f" ] || continue
-    if norm "$f" | grep -Eiq -- "$release_claim_014"; then
+    [ -z "$(claim_sentences "$f" "$claim_014" "$claim_neg")" ] ||
         fail '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes'
-    fi
-    if norm "$f" | grep -Eiq -- "$release_claim_015"; then
+    [ -z "$(claim_sentences "$f" "$claim_015" "$claim_neg")" ] ||
         fail '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter'
-    fi
 done
 if [ -f "$notes" ] && [ -n "$version" ]; then
     version_statement "$notes" "This is geeks4k version $version_token_re\." \
@@ -425,9 +450,9 @@ fi
 if [ -n "$version" ]; then
     for f in "$guide" "$notes"; do
         [ -f "$f" ] || continue
-        version_statement "$f" "These $version_token_re files have not been run on a Steam Deck" \
-            "These $version files have not been run on a Steam Deck" \
-            "$f has no statement: These $version files have not been run on a Steam Deck" \
+        version_statement "$f" "Deck QA ran these $version_token_re files on a Steam Deck" \
+            "Deck QA ran these $version files on a Steam Deck" \
+            "$f has no statement: Deck QA ran these $version files on a Steam Deck" \
             "$f Deck statement disagrees with VERSION ($version)"
     done
 fi

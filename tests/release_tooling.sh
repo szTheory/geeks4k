@@ -79,6 +79,21 @@ mutation rejected for another reason: $1 (wanted: $2)"
     fi
 }
 
+# expect_ok NAME COMMAND: the mutated copy must still pass. Use it for a true
+# sentence the gate must not refuse, so a later tightening cannot start
+# refusing accurate prose.
+expect_ok() {
+    fresh_copy
+    if ! (cd "$copy" && eval "$2"); then
+        fail "mutation edit failed: $1"
+        return 0
+    fi
+    if ! (cd "$copy" && tools/check-consistency.sh >/dev/null 2>&1); then
+        failures="$failures
+true sentence refused: $1"
+    fi
+}
+
 expect_accept
 
 # A stale expression must not pass as a mutation.
@@ -129,13 +144,13 @@ expect_reject 'guide loses the relock limit' 'docs/playtest.md lacks the phrase:
 expect_reject 'notes lose the relock limit' 'docs/release-notes.md lacks the phrase: ASIC relock' 'edit docs/release-notes.md "s/ASIC relock/relock/g"'
 expect_reject 'release notes deleted' 'docs/release-notes.md is missing' 'rm docs/release-notes.md'
 expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version $version_re/version $next/"'
-expect_reject 'guide Deck sentence changed alone' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/These $version_re files/These $next files/"'
-expect_reject 'notes Deck sentence changed alone' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/These $version_re files/These $next files/"'
+expect_reject 'guide Deck sentence changed alone' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/Deck QA ran these $version_re files/Deck QA ran these $next files/"'
+expect_reject 'notes Deck sentence changed alone' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/Deck QA ran these $version_re files/Deck QA ran these $next files/"'
 expect_reject 'guide bundle suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version_re,/geeks4k version $version-dev,/"'
 expect_reject 'guide core-label suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k core label" 'edit docs/playtest.md "s/geeks4k ($version_re)/geeks4k ($version-dev)/"'
 expect_reject 'notes document suffixed statement' "docs/release-notes.md version statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/version $version_re/version $version-dev/"'
-expect_reject 'guide Deck suffixed statement' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/These $version_re files/These $version-dev files/"'
-expect_reject 'notes Deck suffixed statement' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/These $version_re files/These $version-dev files/"'
+expect_reject 'guide Deck suffixed statement' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/Deck QA ran these $version_re files/Deck QA ran these $version-dev files/"'
+expect_reject 'notes Deck suffixed statement' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/Deck QA ran these $version_re files/Deck QA ran these $version-dev files/"'
 expect_reject 'runner loses a list name arm' 'has no arm for libretro-dma-list.cpr' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
 expect_reject 'stale outside-the-bundle sentence in the guide' 'docs/playtest.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>docs/playtest.md'
 expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>README.md'
@@ -145,7 +160,7 @@ expect_reject 'package drops NOTICE but keeps THIRD-PARTY-NOTICES.txt' 'does not
 
 for f in docs/playtest.md docs/release-notes.md; do
     for phrase in 'soft scroll behaviour was measured' 'low three raster bits' \
-        'unresolved between emulators' '768x272' '177:136' 'have not been run on a Steam Deck' \
+        'unresolved between emulators' '768x272' '177:136' 'live pacing on this build is not yet measured' \
         'placement was not measured on hardware' \
         'loaded and unloaded two of its authored cartridges' \
         'DMA interrupt behaviour was measured' \
@@ -196,6 +211,20 @@ expect_reject 'README claims 0.14.0 contains the changes' '0.14.0 release claim:
 expect_reject 'notes claim 0.15.0 contains the counter' '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter' 'printf "%s\n" "0.15.0 contains the I/O counter." >>docs/release-notes.md'
 expect_reject 'notes claim 0.14.0 contains save states' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains save states." >>docs/release-notes.md'
 expect_reject 'README claims 0.14.0 contains the counter' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains the counter." >>README.md'
+# The plural verb and the hyphenated and one-word noun forms are the variants
+# prose actually uses; each must be refused on its own.
+expect_reject 'guide claims 0.14.0 in the plural verb form' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "The 0.14.0 files contain save-state support." >>docs/playtest.md'
+expect_reject 'README claims 0.14.0 savestate support' '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes' 'printf "%s\n" "0.14.0 contains savestate support." >>README.md'
+expect_reject 'notes claim 0.15.0 includes the counter' '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter' 'printf "%s\n" "The 0.15.0 files include the I/O counter." >>docs/release-notes.md'
+# A true sentence that negates the object must pass. Without these, a later
+# tightening could start refusing accurate prose and no case would notice.
+expect_ok 'a true negated 0.14.0 sentence is accepted' 'printf "%s\n" "0.14.0 contains no save states." >>README.md'
+expect_ok 'a true 0.15.0 sentence with a negated counter is accepted' 'printf "%s\n" "0.15.0 contains the CRTC/VSYNC changes and save states but not the I/O counter." >>docs/release-notes.md'
+# The guide states the rising-edge rule with its own subject; pin that clause
+# too, so flipping it is refused and not only the notes'.
+expect_reject 'guide loses the VSYNC rising-edge clause' \
+    'docs/playtest.md lacks the phrase: resynchronise the raster interrupt divider only on a VSYNC rising edge' \
+    "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/playtest.md >docs/playtest.md.joined && mv docs/playtest.md.joined docs/playtest.md && edit docs/playtest.md 's/resynchronise the raster interrupt divider only on a VSYNC rising edge/resynchronise the raster interrupt divider as a pulse starts/'"
 expect_reject 'guide claims a Deck run' 'docs/playtest.md claims more than was observed' 'printf "%s\n" "These files have been run on a Steam Deck." >>docs/playtest.md'
 expect_reject 'notes claim a commercial game' 'docs/release-notes.md claims more than was observed' 'printf "%s\n" "A commercial game runs correctly." >>docs/release-notes.md'
 expect_reject 'README claims pacing' 'README.md claims more than was observed' 'printf "%s\n" "Physical pacing was verified." >>README.md'

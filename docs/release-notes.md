@@ -132,9 +132,10 @@ None of the following soft scroll behaviour was measured on hardware.
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
-interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.15.0 files
-have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
-1.22.2 on a virtual display, which shows nothing about speed, sound output or
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. Deck QA ran these 0.15.0 files on a Steam Deck on 2026-12-21: four titles
+showed a single uniform picture, two others played, and live pacing on this
+build is not yet measured. The release check runs the bundled cartridges in the project's
+headless libretro frontend, which shows nothing about speed, sound output or
 controllers.
 
 The release check uses the bundled cartridges in a headless Linux libretro

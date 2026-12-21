@@ -8,9 +8,10 @@ info file, and with it installed RetroArch names the core
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
-interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.15.0 files
-have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
-1.22.2 on a virtual display, which shows nothing about speed, sound output or
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. Deck QA ran these 0.15.0 files on a Steam Deck on 2026-12-21: four titles
+showed a single uniform picture, two others played, and live pacing on this
+build is not yet measured. The release check runs the bundled cartridges in the project's
+headless libretro frontend, which shows nothing about speed, sound output or
 controllers. The Steam Deck steps below have not been tried with these files.
 
 ## Install on Steam Deck
@@ -331,7 +332,8 @@ are reference-derived from ACCC 1.11 and emulator sources and were not measured
 on hardware. 0.15.0 contains the CRTC/VSYNC changes and save states.
 Dynamic CRTC Status 1/2 bits, R12 page bits in the video path, the Plus
 floating-bus default and an IN side effect on BCxx/BDxx are not modelled. The
-I/O/ASIC counter is a source-checkout diagnostic and is not in this bundle.
+I/O/ASIC counter is compiled into the core but stays disabled unless a
+diagnostic enables it; this bundle does not enable it.
 
 Save states are manual save and load only. The state is a fixed 1,323,676
 bytes with format version 1, and any other format version is refused. There is
