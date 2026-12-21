@@ -159,9 +159,15 @@ if(BUILD_TESTING)
             COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/release_tooling.sh"
             "$<TARGET_FILE_DIR:geeks4k_libretro>")
         # The mutation suite took 250 s on macOS arm64 and 714-772 s in a
-        # linux/amd64 container under Rosetta (Phase 33); 1200 s leaves margin
-        # for a loaded host.
-        set_tests_properties(gx4000_release_tooling PROPERTIES TIMEOUT 1200)
+        # linux/amd64 container under Rosetta (Phase 33). Phase 37 grew it from
+        # 124 to 128 cases: measured 278 s on macOS arm64 sanitized, 1004 s in
+        # the linux/amd64 container normal, and over 1200 s in that container
+        # sanitized, where the previous ceiling was hit. 2400 s covers the
+        # slowest measured path with margin. Native CI runs the suite in about
+        # two minutes; the container cost is a local-verification artifact, and
+        # shrinking it is tracked in
+        # .planning/todos/pending/2026-12-21-release-tooling-is-89-percent-of-the-suite.md.
+        set_tests_properties(gx4000_release_tooling PROPERTIES TIMEOUT 2400)
         file(GENERATE OUTPUT "$<TARGET_FILE_DIR:geeks4k_libretro>/playtest-build.txt"
             CONTENT "geeks4k ${GEEKS4K_VERSION}
 CMake ${CMAKE_VERSION}
