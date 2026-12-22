@@ -132,6 +132,7 @@ want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSI
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
 want 'CMake crtc-read registration' "$(ere_count "$f" 'crtc-read')" 1
 want 'CMake ppi-port-b registration' "$(ere_count "$f" 'gx4000_ppi_port_b COMMAND cartridge_diagnostic ppi-port-b')" 1
+want 'CMake c1-fix registration' "$(ere_count "$f" 'gx4000_c1_fix COMMAND cartridge_diagnostic c1-fix')" 1
 want 'CMake vsync-edge case' "$(ere_count "$f" 'vsync-edge')" 1
 want 'CMake io-counter target' "$(ere_count "$f" 'add_executable\(io_counter_diagnostic')" 1
 want 'CMake io-counter self-check' "$(ere_count "$f" 'gx4000_io_counter COMMAND io_counter_diagnostic self-check')" 1

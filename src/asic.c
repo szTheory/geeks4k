@@ -1,20 +1,31 @@
 #include "asic.h"
 
-/* CRTC select protocol: nonzero to arm, zero, then the key and lock state. */
+/* CRTC select protocol. The hardware ASIC unlock key is
+ * ff 77 b3 51 a8 d4 62 39 9c 46 2b 15 8a cd ee, and a zero write re-syncs the
+ * pointer, so a CRTC register-0 select between key attempts does not poison a
+ * later unlock (MAME amstrad_plus_seqcheck). Matching through cd while unlocked
+ * relocks; completing the whole key unlocks. */
 void gx4000_asic_crtc_select(gx4000_asic *asic, uint8_t value)
 {
     static const uint8_t key[] = {
-        0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4,
-        0x62, 0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a
+        0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4,
+        0x62, 0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0xee
     };
-    const unsigned step = asic->lock_progress;
-    if (step == 0) {
-        asic->lock_progress = value != 0;
-    } else if (step <= sizeof(key)) {
-        asic->lock_progress = value == key[step - 1] ? step + 1 : value != 0;
-    } else {
-        asic->unlocked = value == 0xcd;
+    /* The key has no zero, so re-syncing on every zero is the hardware's
+     * "nonzero followed by zero" reset. */
+    if (value == 0)
         asic->lock_progress = 0;
+    if (asic->lock_progress < (unsigned)sizeof(key) &&
+        value == key[asic->lock_progress]) {
+        ++asic->lock_progress;
+        if (asic->lock_progress == 14 && asic->unlocked)
+            asic->unlocked = false; /* Matched through cd: relock. */
+        if (asic->lock_progress >= (unsigned)sizeof(key))
+            asic->unlocked = true; /* Whole key matched: unlock. */
+    } else if (asic->lock_progress == 14) {
+        /* The byte after cd may be any value; it completes the unlock. */
+        ++asic->lock_progress;
+        asic->unlocked = true;
     }
 }
 

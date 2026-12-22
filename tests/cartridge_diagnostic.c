@@ -26,7 +26,9 @@ enum {
     INTERRUPT_COUNT = 0x9009,
     PPI_PORT_B_DONE = 0x9010,
     PPI_PORT_B_PORT_C = 0x9011,
-    CRTC_READBACK = 0x9200
+    C1_DONE = 0x9012,
+    CRTC_READBACK = 0x9200,
+    C1_DEADLINE = 4 * PAL_FRAME_TICKS
 };
 
 #define AY_CAPTURE_SAMPLES \
@@ -417,10 +419,12 @@ static fixture make_scroll_relock_cartridge(void)
 
     store_byte(&code, 0x6804, 0xb5);
     scroll_show(&code, 1);
-    /* The unlock sequence of map_asic with 00h in place of CDh: a relock. */
+    /* The hardware relock: a zero re-syncs the unlock pointer, the key runs
+     * through cd (relock), and a trailing zero holds it so the next CRTC
+     * select does not complete a fresh unlock. */
     const uint8_t relock[] = {
-        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
-        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0x00
+        0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0x00
     };
     for (size_t i = 0; i < sizeof(relock); ++i)
         out_byte(&code, 0xbc, relock[i]);
@@ -2044,10 +2048,11 @@ static fixture make_crtc_read_cartridge(void)
     read_port(&code, 0xbe, CRTC_READBACK + 30);      /* 0x15 */
     crtc_read(&code, 12, 0xbf, CRTC_READBACK + 31);  /* 0xc5 */
 
-    /* Relock (unlock with 0x00 in place of 0xcd) selects R16. */
+    /* Relock (a zero re-sync, the key through cd, then a zero to hold it)
+     * selects R16. */
     const uint8_t relock[] = {
-        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
-        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0x00
+        0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0x00
     };
     for (size_t i = 0; i < sizeof(relock); ++i)
         out_byte(&code, 0xbc, relock[i]);
@@ -2163,6 +2168,87 @@ static void ppi_port_b_test(void)
            (unsigned long long)gx4000_diagnostic_ticks(machine),
            (unsigned)snapshot.ink[1],
            (unsigned)gx4000_diagnostic_ram(machine, PPI_PORT_B_PORT_C));
+    gx4000_destroy(machine);
+}
+
+/* C1 reproduction. The guest programs the CRTC, whose final selects are a
+ * nonzero register followed by register 0 (a zero write), then writes the
+ * standard ASIC unlock sequence. The hardware unlock pointer re-syncs on the
+ * zero, so the sequence still unlocks; a core that keeps a poisoned pointer
+ * stays locked. The guest then maps the ASIC and waits for the mapped tile
+ * readback to show the ASIC's four-bit mask. A locked ASIC leaves the write in
+ * RAM and the readback stays FFh, so the wait never ends and the test reaches
+ * C1_DEADLINE. A fixed core unlocks, the tile readback reads 0Fh, and the guest
+ * sets pen 1 bright red and writes one pixel at the screen origin. */
+static fixture make_c1_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t disable_interrupts = 0xf3;
+    append(&code, &disable_interrupts, 1);
+    crtc_write(&code, 0, 63);    /* 64 characters per line */
+    crtc_write(&code, 4, 38);    /* 39 character rows per frame */
+    crtc_write(&code, 9, 7);     /* 8 scanlines per character row */
+    crtc_write(&code, 12, 0x30); /* Video at &C000 */
+    crtc_write(&code, 1, 40);    /* 640 mode-2 visible dots */
+    crtc_write(&code, 6, 25);    /* 200 displayed scanlines */
+    crtc_write(&code, 2, 46);    /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);  /* Sync widths */
+    crtc_write(&code, 7, 30);    /* VSYNC begins at line 240 */
+    /* The C1 condition: a nonzero CRTC select, then register 0 (the zero). */
+    out_byte(&code, 0xbc, 0x0f);
+    out_byte(&code, 0xbc, 0x00);
+    const uint8_t unlock[] = {
+        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0xee
+    };
+    for (size_t i = 0; i < sizeof(unlock); ++i)
+        out_byte(&code, 0xbc, unlock[i]);
+    out_byte(&code, 0x7f, 0xb8); /* RMR2 = 18h with bit 5: map the ASIC */
+    out_byte(&code, 0x7f, 0x82); /* Mode 2, both ROM windows enabled */
+    const uint8_t tile[] = {
+        0x3e, 0xff,              /* LD A,FFh */
+        0x32, 0x00, 0x40         /* LD (&4000),A */
+    };
+    append(&code, tile, sizeof(tile));
+    const uint8_t check[] = {
+        0x3a, 0x00, 0x40,        /* LD A,(&4000) */
+        0xfe, 0x0f,              /* CP 0Fh */
+        0x20, 0xf9               /* JR NZ, back to the LD A */
+    };
+    append(&code, check, sizeof(check));
+    out_byte(&code, 0x7f, 0x01); /* Pen 1 */
+    out_byte(&code, 0x7f, 0x4c); /* Bright red */
+    store_byte(&code, 0xc000, 0x80); /* Pen 1 at the screen origin */
+    store_byte(&code, C1_DONE, 0x5a);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0xb5);
+}
+
+static void c1_fix_test(void)
+{
+    static const uint8_t red_black[] = {255, 0, 0, 0, 0, 0};
+    const fixture image = make_c1_cartridge();
+    gx4000 *machine = boot(&image);
+    uint32_t elapsed = 0;
+    while (gx4000_diagnostic_ram(machine, C1_DONE) != 0x5a) {
+        CHECK(elapsed < C1_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    const gx4000_diagnostic_state snapshot = gx4000_diagnostic_snapshot(machine);
+    CHECK(snapshot.asic_unlocked);
+    CHECK(snapshot.ink[1] == 0x0f0);
+    gx4000_frame frame;
+    while (!gx4000_get_frame(machine, &frame) || frame.number < 2) {
+        CHECK(elapsed < C1_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    CHECK(frame.width == 768 && frame.height == 272 && frame.stride == 2304);
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, red_black, sizeof(red_black)) == 0);
+    printf("C1 fix: ASIC unlocked, ink[1]=%03x, red pen at canvas (64,39)\n",
+           (unsigned)snapshot.ink[1]);
     gx4000_destroy(machine);
 }
 
@@ -2723,6 +2809,8 @@ int main(int argc, char **argv)
         crtc_read_test();
     else if (strcmp(argv[1], "ppi-port-b") == 0)
         ppi_port_b_test();
+    else if (strcmp(argv[1], "c1-fix") == 0)
+        c1_fix_test();
     else if (strcmp(argv[1], "rom-select") == 0)
         rom_select_native_test(NULL);
     else if (strcmp(argv[1], "spectrum") == 0)
