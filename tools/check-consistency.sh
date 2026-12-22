@@ -490,6 +490,22 @@ for name in 'stride of 2304' 'A started VSYNC pulse is now counted to its width'
     section "$notes" 'The picture' | grep -qF -- "$name" ||
         fail "$notes picture lacks: $name"
 done
+# The guide's change list names only the 0.15.0 to 0.16.0 changes. The seven
+# v0.14.0-era bullets must not return there; the same facts legitimately live
+# in ## Limits, so the check is scoped to the change-list section rather than
+# the whole document.
+for name in 'fixed 768x272 canvas with border' \
+    'HSYNC and VSYNC now place the picture' \
+    'blanked after the first picture now shows border colour' \
+    'Native frames are now 768x272' \
+    'A started VSYNC pulse is now counted to its width' \
+    'average of the AY output over its interval' \
+    'half-bright colours are darker'; do
+    if section "$guide" 'Changes since the previous playtest bundle' |
+        grep -Fq -- "$name"; then
+        fail "$guide change list repeats a v0.14.0 bullet: $name"
+    fi
+done
 grep -Fxq '## What changed since 0.15.0' "$notes" ||
     fail "$notes heading is not: ## What changed since 0.15.0"
 norm "$notes" | grep -qF 'reset stack' ||
@@ -505,6 +521,24 @@ overclaim="$overclaim|pacing (is|was|has been) (verified|confirmed|measured)"
 for f in "$guide" "$notes" README.md; do
     if [ -f "$f" ] && norm "$f" | grep -Eiq -- "$overclaim"; then
         fail "$f claims more than was observed"
+    fi
+done
+
+# The inverse of claim_neg: the 2026-12-21 Deck QA run is a RetroArch run of
+# 0.15.0 bytes, so a sentence that denies any such run is false. Keep the match
+# sentence-scoped with [^.]* and require the run verb and "RetroArch" so a true
+# sentence naming the earlier 0.15.0 archive passes. The alternation covers
+# both orders of the version and the run, and both orders inside the run
+# phrase, so wording order cannot hide the claim.
+fn_neg='(^|[^a-z])(no|never|none|not|without)([^a-z]|$)'
+fn_arch='retroarch[^.]*(run|ran|tested|used)|(run|ran|tested|used)[^.]*retroarch'
+false_neg_015="($fn_neg)[^.]*($fn_arch)[^.]*0\.15\.0"
+false_neg_015="$false_neg_015|($fn_neg)[^.]*0\.15\.0[^.]*($fn_arch)"
+false_neg_015="$false_neg_015|0\.15\.0[^.]*($fn_neg)[^.]*($fn_arch)"
+false_neg_015="$false_neg_015|retroarch[^.]*($fn_neg)[^.]*(run|ran|tested|used)[^.]*0\.15\.0"
+for f in README.md "$guide" "$notes"; do
+    if [ -f "$f" ] && norm "$f" | grep -Eiq -- "$false_neg_015"; then
+        fail "$f denies a RetroArch run of 0.15.0 bytes"
     fi
 done
 
