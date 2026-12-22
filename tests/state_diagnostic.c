@@ -80,6 +80,18 @@ static void patch_field(uint8_t *state, const char *name, unsigned element,
     reseal(state);
 }
 
+/* The three PSG audio counters are validated relationally by the loader, so
+ * they can only be patched as a mutually consistent (or deliberately
+ * inconsistent) triple. */
+static void patch_psg_triple(uint8_t *state, unsigned interval_ticks,
+                             uint32_t sample_phase, int32_t mix_sum)
+{
+    patch_field(state, "psg.interval_ticks", 0, 0, 0, 1, interval_ticks);
+    patch_field(state, "psg.sample_phase", 0, 0, 0, 4, sample_phase);
+    patch_field(state, "psg.mix_sum", 0, 0, 0, 4,
+                (uint64_t)(uint32_t)mix_sum);
+}
+
 static uint64_t read_field(const uint8_t *state, const char *name,
                            unsigned element, size_t stride, size_t intra,
                            unsigned width)
@@ -355,9 +367,7 @@ static const bound_row bound_rows[] = {
     {"psg.noise_lfsr", 0, 0, 0, 4, 0x1ffff, true},
     {"psg.envelope_counter", 0, 0, 0, 4, 131070, true},
     {"psg.envelope_step", 0, 0, 0, 1, 15, true},
-    {"psg.envelope_attack", 0, 0, 0, 1, 15, true},
-    {"psg.sample_phase", 0, 0, 0, 4, 3999999, true},
-    {"psg.interval_ticks", 0, 0, 0, 1, 84, true}
+    {"psg.envelope_attack", 0, 0, 0, 1, 15, true}
 };
 
 /* Boolean wire bytes: exactly 0 or 1, including the DMA blob's
@@ -657,21 +667,55 @@ static void hostile(void)
     patch_field(patched, "asic.dma", 2, 11, 0, 2, 0x0101);
     expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
 
-    /* mix_sum is -1,242,360..+1,242,360. */
+    /* The PSG audio counters are validated relationally: interval_ticks <= 83,
+     * 0 <= sample_phase - interval_ticks * GX4000_AUDIO_RATE < GX4000_AUDIO_RATE,
+     * and |mix_sum| <= interval_ticks * 14790. A mutually consistent triple is
+     * accepted; an inconsistent one is refused and leaves the machine intact. */
     memcpy(patched, valid, GX4000_STATE_SIZE);
-    patch_field(patched, "psg.mix_sum", 0, 0, 0, 4, 1242361u);
-    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
-    memcpy(patched, valid, GX4000_STATE_SIZE);
-    patch_field(patched, "psg.mix_sum", 0, 0, 0, 4,
-                (uint64_t)(uint32_t)(int32_t)-1242361);
-    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
-    memcpy(patched, valid, GX4000_STATE_SIZE);
-    patch_field(patched, "psg.mix_sum", 0, 0, 0, 4, 1242360u);
+    patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE + 15999u,
+                     83 * 14790);
     expect_accepted(machine, patched);
     memcpy(patched, valid, GX4000_STATE_SIZE);
-    patch_field(patched, "psg.mix_sum", 0, 0, 0, 4,
-                (uint64_t)(uint32_t)(int32_t)-1242360);
+    patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE + 15999u,
+                     -(83 * 14790));
     expect_accepted(machine, patched);
+
+    /* interval_ticks 84 with a phase below GX4000_TICK_RATE and the full
+     * scalar mix_sum: every old scalar bound passes, only the tightened
+     * interval bound and the phase relation catch it. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 84, 0, 1242360);
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
+
+    /* A negative phase residual is refused. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE - 1u, 83 * 14790);
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
+
+    /* A residual equal to one full audio period is refused even though
+     * sample_phase stays below GX4000_TICK_RATE, so only the relation catches
+     * it. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 82,
+                     82u * GX4000_AUDIO_RATE + GX4000_AUDIO_RATE, 82 * 14790);
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
+
+    /* mix_sum one past interval_ticks * 14790 is refused in both directions. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE + 15999u,
+                     83 * 14790 + 1);
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE + 15999u,
+                     -(83 * 14790 + 1));
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
+
+    /* Idempotency: a second load of the same refused triple is refused again
+     * and the machine is still byte-identical. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE - 1u, 83 * 14790);
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
 
     /* dma_delay <= 8 and a nonzero delay implies a pending channel. */
     memcpy(patched, valid, GX4000_STATE_SIZE);
