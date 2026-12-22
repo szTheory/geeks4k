@@ -159,6 +159,27 @@ void gx4000_io_counter_fetch_ring(gx4000_io_counter *counter,
         ++ring->count;
 }
 
+/* The ordered I/O ring. It stores the already-masked key and the access value,
+ * so a device entry and its ring entry cannot disagree. */
+void gx4000_io_counter_io_ring(gx4000_io_counter *counter, unsigned kind,
+                               unsigned key, uint8_t value,
+                               const gx4000_io_counter_context *context)
+{
+    gx4000_io_ring *ring = &counter->io_ring;
+    gx4000_io_access *entry =
+        &ring->entry[ring->next % GX4000_DIAGNOSTIC_IO_RING];
+    entry->tick = context->tick;
+    entry->fetch = context->fetch;
+    entry->line = context->line;
+    entry->map = context->map;
+    entry->kind = (uint8_t)(kind % GX4000_IO_RING_KINDS);
+    entry->key = (uint16_t)key;
+    entry->value = value;
+    ring->next = (ring->next + 1) % GX4000_DIAGNOSTIC_IO_RING;
+    if (ring->count < GX4000_DIAGNOSTIC_IO_RING)
+        ++ring->count;
+}
+
 static void emit_hex_bucket(gx4000_io_counter_emit emit, void *emit_context,
                             const char *tag, unsigned index,
                             const gx4000_io_bucket *bucket)
@@ -356,19 +377,41 @@ void gx4000_io_counter_ring_report(const gx4000_io_counter *counter,
                                    gx4000_io_counter_emit emit,
                                    void *emit_context)
 {
-    const gx4000_pc_ring *ring = &counter->pc_ring;
-    const unsigned start =
-        (ring->next + GX4000_DIAGNOSTIC_PC_RING - ring->count) %
+    static const char *const kind_names[GX4000_IO_RING_KINDS] = {
+        "port_read", "port_write", "ppi_read", "ppi_write", "crtc_select",
+        "crtc_write", "crtc_read", "psg_drive", "gate_array", "upper_bank",
+        "asic_read", "asic_write", "dma", "ay"
+    };
+    const gx4000_pc_ring *pc = &counter->pc_ring;
+    const unsigned pc_start =
+        (pc->next + GX4000_DIAGNOSTIC_PC_RING - pc->count) %
         GX4000_DIAGNOSTIC_PC_RING;
-    for (unsigned i = 0; i < ring->count; ++i) {
+    for (unsigned i = 0; i < pc->count; ++i) {
         const gx4000_fetch *entry =
-            &ring->entry[(start + i) % GX4000_DIAGNOSTIC_PC_RING];
+            &pc->entry[(pc_start + i) % GX4000_DIAGNOSTIC_PC_RING];
         char line[192];
         snprintf(line, sizeof(line),
                  "IO-COUNTER pc-ring seq=%u address=%04X opcode=%02X "
                  "tick=%llu",
                  i + 1, (unsigned)entry->address, (unsigned)entry->opcode,
                  (unsigned long long)entry->tick);
+        emit(emit_context, line);
+    }
+
+    const gx4000_io_ring *io = &counter->io_ring;
+    const unsigned io_start =
+        (io->next + GX4000_DIAGNOSTIC_IO_RING - io->count) %
+        GX4000_DIAGNOSTIC_IO_RING;
+    for (unsigned i = 0; i < io->count; ++i) {
+        const gx4000_io_access *entry =
+            &io->entry[(io_start + i) % GX4000_DIAGNOSTIC_IO_RING];
+        char line[192];
+        snprintf(line, sizeof(line),
+                 "IO-COUNTER io-ring seq=%u kind=%s key=%04X value=%02X "
+                 "tick=%llu fetch=%u line=%u map=%02X",
+                 i + 1, kind_names[entry->kind], (unsigned)entry->key,
+                 (unsigned)entry->value, (unsigned long long)entry->tick,
+                 entry->fetch, entry->line, (unsigned)entry->map);
         emit(emit_context, line);
     }
 }

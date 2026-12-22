@@ -26,6 +26,48 @@ typedef struct {
     uint32_t count;
 } gx4000_pc_ring;
 
+/* Direction and decode class of one ordered I/O access. The sentinel keeps the
+ * kind name table sized and a kind index in range. */
+typedef enum {
+    GX4000_IO_RING_PORT_READ = 0,
+    GX4000_IO_RING_PORT_WRITE,
+    GX4000_IO_RING_PPI_READ,
+    GX4000_IO_RING_PPI_WRITE,
+    GX4000_IO_RING_CRTC_SELECT,
+    GX4000_IO_RING_CRTC_WRITE,
+    GX4000_IO_RING_CRTC_READ,
+    GX4000_IO_RING_PSG_DRIVE,
+    GX4000_IO_RING_GATE_ARRAY,
+    GX4000_IO_RING_UPPER_BANK,
+    GX4000_IO_RING_ASIC_READ,
+    GX4000_IO_RING_ASIC_WRITE,
+    GX4000_IO_RING_DMA,
+    GX4000_IO_RING_AY,
+    GX4000_IO_RING_KINDS
+} gx4000_io_ring_kind;
+
+/* One ordered I/O access. key is the same masked key the counter uses for a
+ * device entry (PPI register, CRTC select, CRTC read source, AY index, DMA
+ * kind) or the raw 16-bit port for a port entry. value is the byte read or
+ * written; a DMA LOAD carries the low byte of the load word. */
+typedef struct {
+    uint64_t tick;
+    unsigned fetch;
+    unsigned line;
+    uint8_t map;
+    uint8_t kind;
+    uint16_t key;
+    uint8_t value;
+} gx4000_io_access;
+
+/* The last GX4000_DIAGNOSTIC_IO_RING decoded accesses, oldest to newest.
+ * count saturates at the capacity. */
+typedef struct {
+    gx4000_io_access entry[GX4000_DIAGNOSTIC_IO_RING];
+    uint32_t next;
+    uint32_t count;
+} gx4000_io_ring;
+
 typedef struct {
     uint64_t frame_start;
     uint64_t asserted;
@@ -108,6 +150,7 @@ typedef struct {
     uint64_t total_asic_read, total_asic_write;
     uint64_t total_dma_line, total_dma_active_line, total_dma_slot, total_dma_load;
     gx4000_pc_ring pc_ring;
+    gx4000_io_ring io_ring;
 } gx4000_io_counter;
 
 /* Additive diagnostic snapshot: CRTC/PPI/ASIC/ink at the current tick. It is
@@ -169,6 +212,9 @@ void gx4000_io_counter_dma(gx4000_io_counter *counter, unsigned kind,
 void gx4000_io_counter_fetch_ring(gx4000_io_counter *counter,
                                   const gx4000_fetch *fetch,
                                   const gx4000_io_counter_context *context);
+void gx4000_io_counter_io_ring(gx4000_io_counter *counter, unsigned kind,
+                               unsigned key, uint8_t value,
+                               const gx4000_io_counter_context *context);
 void gx4000_io_counter_report(const gx4000_io_counter *counter, uint64_t ticks,
                               gx4000_io_counter_emit emit, void *emit_context);
 void gx4000_io_counter_ring_report(const gx4000_io_counter *counter,

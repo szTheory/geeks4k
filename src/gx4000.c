@@ -180,13 +180,20 @@ static void ppi_drive_psg(gx4000_hardware *hw)
         };
         const unsigned kind = (ppi->control & 8) != 0 ? 4 : ppi->c >> 6;
         gx4000_io_counter_psg_drive(hw->io_counter, kind, &context);
-        if (kind == 3)
+        gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_PSG_DRIVE,
+                                  kind, value, &context);
+        if (kind == 3) {
             /* Control bit 4 substitutes 0xFF, so key on the effective value. */
             gx4000_io_counter_ay(hw->io_counter, GX4000_IO_AY_SELECT,
                                  value & 15, &context);
-        else if (kind == 2)
+            gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_AY,
+                                      value & 15, value, &context);
+        } else if (kind == 2) {
             gx4000_io_counter_ay(hw->io_counter, GX4000_IO_AY_DATA,
                                  psg->selected, &context);
+            gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_AY,
+                                      psg->selected, value, &context);
+        }
     }
     if ((ppi->control & 8) != 0)
         return;
@@ -210,6 +217,8 @@ static void ppi_write(gx4000_hardware *hw, unsigned reg, uint8_t value)
             hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
         };
         gx4000_io_counter_ppi_write(hw->io_counter, reg, &context);
+        gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_PPI_WRITE,
+                                  reg & 3, value, &context);
     }
     switch (reg) {
     case 0:
@@ -239,12 +248,6 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
 {
     const gx4000_ppi *ppi = &hw->ppi;
     const gx4000_psg *psg = &hw->psg;
-    if (hw->io_counter != NULL) {
-        const gx4000_io_counter_context context = {
-            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
-        };
-        gx4000_io_counter_ppi_read(hw->io_counter, reg, &context);
-    }
     if (reg == 2)
         return ppi->c;
     if (reg == 1)
@@ -298,29 +301,50 @@ static uint8_t crtc_read(const gx4000_hardware *hw)
 
 static uint8_t port_read(const gx4000_hardware *hw, uint16_t port)
 {
+    /* Decode first so the counter and the ordered ring see the returned byte.
+     * Bit 11 clear hands the access to the PPI, so a CRTC read is recorded only
+     * when the PPI branch does not win. */
+    unsigned ppi_reg = 0;
+    unsigned crtc_source = 0;
+    bool is_ppi = false;
+    bool is_crtc = false;
+    uint8_t data;
+    if ((port & 0x0800) == 0) {
+        ppi_reg = (port >> 8) & 3;
+        data = ppi_read(hw, ppi_reg);
+        is_ppi = true;
+    } else if ((port & 0x4000) == 0) {
+        const unsigned r1r0 = (port >> 8) & 3;
+        if (r1r0 == 2 || r1r0 == 3) { /* &BExx and &BFxx both read select */
+            crtc_source = hw->crtc.select & 7;
+            data = crtc_read(hw);
+            is_crtc = true;
+        } else {
+            data = 0xff;
+        }
+    } else {
+        data = 0xff;
+    }
+
     gx4000_io_counter *counter = hw->io_counter;
     if (counter != NULL) {
         const gx4000_io_counter_context context = {
             hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
         };
         gx4000_io_counter_port_read(counter, port, &context);
-        /* Mirror the decode below: bit 11 clear hands the access to the PPI,
-         * so a CRTC read is counted only when the PPI branch does not win. */
-        if ((port & 0x0800) != 0 && (port & 0x4000) == 0) {
-            const unsigned r1r0 = (port >> 8) & 3;
-            if (r1r0 == 2 || r1r0 == 3) /* &BExx and &BFxx both read select */
-                gx4000_io_counter_crtc_read(counter, hw->crtc.select & 7,
-                                            &context);
+        gx4000_io_counter_io_ring(counter, GX4000_IO_RING_PORT_READ, port, data,
+                                  &context);
+        if (is_ppi) {
+            gx4000_io_counter_ppi_read(counter, ppi_reg, &context);
+            gx4000_io_counter_io_ring(counter, GX4000_IO_RING_PPI_READ,
+                                      ppi_reg & 3, data, &context);
+        } else if (is_crtc) {
+            gx4000_io_counter_crtc_read(counter, crtc_source, &context);
+            gx4000_io_counter_io_ring(counter, GX4000_IO_RING_CRTC_READ,
+                                      crtc_source, data, &context);
         }
     }
-    if ((port & 0x0800) == 0)
-        return ppi_read(hw, (port >> 8) & 3);
-    if ((port & 0x4000) == 0) {
-        const unsigned r1r0 = (port >> 8) & 3;
-        if (r1r0 == 2 || r1r0 == 3) /* &BExx and &BFxx both read the select */
-            return crtc_read(hw);
-    }
-    return 0xff;
+    return data;
 }
 
 static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
@@ -331,17 +355,31 @@ static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
             hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
         };
         gx4000_io_counter_port_write(counter, port, &context);
-        if ((port & 0xc000) == 0x4000)
+        gx4000_io_counter_io_ring(counter, GX4000_IO_RING_PORT_WRITE, port,
+                                  value, &context);
+        if ((port & 0xc000) == 0x4000) {
             gx4000_io_counter_gate_array(counter, value, &context);
-        if ((port & 0x2000) == 0)
+            gx4000_io_counter_io_ring(counter, GX4000_IO_RING_GATE_ARRAY,
+                                      value >> 6, value, &context);
+        }
+        if ((port & 0x2000) == 0) {
             gx4000_io_counter_upper_bank(counter, &context);
+            gx4000_io_counter_io_ring(counter, GX4000_IO_RING_UPPER_BANK, 0,
+                                      value, &context);
+        }
         if ((port & 0x4000) == 0) {
             const unsigned r1r0 = (port >> 8) & 3;
-            if (r1r0 == 0)
+            if (r1r0 == 0) {
                 gx4000_io_counter_crtc_select(counter, value, &context);
-            else if (r1r0 == 1)
+                gx4000_io_counter_io_ring(counter, GX4000_IO_RING_CRTC_SELECT,
+                                          value & 31, value, &context);
+            } else if (r1r0 == 1) {
                 gx4000_io_counter_crtc_write(counter, hw->crtc.select, value,
                                              &context);
+                gx4000_io_counter_io_ring(counter, GX4000_IO_RING_CRTC_WRITE,
+                                          hw->crtc.select & 31, value,
+                                          &context);
+            }
         }
     }
     if ((port & 0xc000) == 0x4000)
@@ -616,10 +654,16 @@ static void clock_crtc(gx4000_hardware *hw)
         const gx4000_io_counter_context context = {
             hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
         };
-        if (dma_slot)
+        if (dma_slot) {
             gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_SLOT, &context);
-        if (dma_loaded)
+            gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_DMA,
+                                      GX4000_DMA_SLOT, 0, &context);
+        }
+        if (dma_loaded) {
             gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_LOAD, &context);
+            gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_DMA,
+                                      GX4000_DMA_LOAD, (uint8_t)load, &context);
+        }
     }
     if (crtc->hsync_remaining == 0 && crtc->column == crtc->reg[2]) {
         const unsigned width = crtc->reg[3] & 15;
@@ -633,9 +677,14 @@ static void clock_crtc(gx4000_hardware *hw)
                 hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
             };
             gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_LINE, &context);
-            if (hw->asic.dma_pending != 0)
+            gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_DMA,
+                                      GX4000_DMA_LINE, 0, &context);
+            if (hw->asic.dma_pending != 0) {
                 gx4000_io_counter_dma(hw->io_counter, GX4000_DMA_ACTIVE_LINE,
                                       &context);
+                gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_DMA,
+                                          GX4000_DMA_ACTIVE_LINE, 0, &context);
+            }
         }
         if (hw->asic.pri != 0 && crtc->line == hw->asic.pri)
             raise_raster_irq(hw);
@@ -683,6 +732,8 @@ static void clock_cpu(gx4000 *machine)
                 hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
             };
             gx4000_io_counter_asic_read(hw->io_counter, address, &context);
+            gx4000_io_counter_io_ring(hw->io_counter, GX4000_IO_RING_ASIC_READ,
+                                      address, data, &context);
         }
         if ((pins & Z80_M1) != 0) {
             hw->pending = (gx4000_fetch){0, address, data};
@@ -698,6 +749,9 @@ static void clock_cpu(gx4000 *machine)
                 };
                 gx4000_io_counter_asic_write(hw->io_counter, address,
                                              &context);
+                gx4000_io_counter_io_ring(hw->io_counter,
+                                          GX4000_IO_RING_ASIC_WRITE, address,
+                                          data, &context);
             }
             gx4000_asic_write(&hw->asic, address, data);
         } else {
