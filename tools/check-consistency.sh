@@ -447,15 +447,18 @@ if [ -f "$notes" ] && [ -n "$version" ]; then
         "$notes has no statement: This is geeks4k version $version." \
         "$notes version statement disagrees with VERSION ($version)"
 fi
-# The per-release Deck sentence names the files being handed over, so a stale
-# or suffixed version there is a missed bump even though it is prose.
+# The per-release Deck sentence names the archive actually tested, not the
+# bytes being handed over: the 2026-12-21 run used an earlier 0.15.0 archive
+# whose core and bundled documentation both differ from these files. Pin the
+# archive token and refuse a sentence that moves that run onto this version.
 if [ -n "$version" ]; then
     for f in "$guide" "$notes"; do
         [ -f "$f" ] || continue
-        version_statement "$f" "Deck QA ran these $version_token_re files on a Steam Deck" \
-            "Deck QA ran these $version files on a Steam Deck" \
-            "$f has no statement: Deck QA ran these $version files on a Steam Deck" \
-            "$f Deck statement disagrees with VERSION ($version)"
+        norm "$f" | grep -qF -- 'Deck QA ran an earlier 0.15.0 archive' ||
+            fail "$f has no statement: Deck QA ran an earlier 0.15.0 archive"
+        if norm "$f" | grep -Eq -- "Deck QA ran [^.]*$version[^.]*(files|bytes)"; then
+            fail "$f Deck statement names the wrong archive: Deck QA ran $version files"
+        fi
     done
 fi
 # section FILE HEADING: the text under that heading, up to the next one.

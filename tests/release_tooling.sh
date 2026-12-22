@@ -144,13 +144,20 @@ expect_reject 'guide loses the relock limit' 'docs/playtest.md lacks the phrase:
 expect_reject 'notes lose the relock limit' 'docs/release-notes.md lacks the phrase: ASIC relock' 'edit docs/release-notes.md "s/ASIC relock/relock/g"'
 expect_reject 'release notes deleted' 'docs/release-notes.md is missing' 'rm docs/release-notes.md'
 expect_reject 'notes version changed alone' 'docs/release-notes.md version statement disagrees with VERSION' 'edit docs/release-notes.md "s/version $version_re/version $next/"'
-expect_reject 'guide Deck sentence changed alone' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/Deck QA ran these $version_re files/Deck QA ran these $next files/"'
-expect_reject 'notes Deck sentence changed alone' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/Deck QA ran these $version_re files/Deck QA ran these $next files/"'
+# The Deck statement names the archive actually tested, so the archive token is
+# pinned instead of the current version, and a sentence that moves the run onto
+# the current archive is refused.
+for f in docs/playtest.md docs/release-notes.md; do
+    expect_reject "$f Deck archive token changed alone" \
+        "$f has no statement: Deck QA ran an earlier 0.15.0 archive" \
+        "edit $f 's/an earlier 0\.15\.0 archive/an earlier 0.14.0 archive/'"
+    expect_reject "$f Deck sentence names the current archive" \
+        "$f Deck statement names the wrong archive" \
+        "printf '%s\n' 'Deck QA ran these $version files on a Steam Deck.' >>$f"
+done
 expect_reject 'guide bundle suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k version" 'edit docs/playtest.md "s/geeks4k version $version_re,/geeks4k version $version-dev,/"'
 expect_reject 'guide core-label suffixed statement' "guide statement disagrees with VERSION ($version): geeks4k core label" 'edit docs/playtest.md "s/geeks4k ($version_re)/geeks4k ($version-dev)/"'
 expect_reject 'notes document suffixed statement' "docs/release-notes.md version statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/version $version_re/version $version-dev/"'
-expect_reject 'guide Deck suffixed statement' "docs/playtest.md Deck statement disagrees with VERSION ($version)" 'edit docs/playtest.md "s/Deck QA ran these $version_re files/Deck QA ran these $version-dev files/"'
-expect_reject 'notes Deck suffixed statement' "docs/release-notes.md Deck statement disagrees with VERSION ($version)" 'edit docs/release-notes.md "s/Deck QA ran these $version_re files/Deck QA ran these $version-dev files/"'
 expect_reject 'runner loses a list name arm' 'has no arm for libretro-dma-list.cpr' 'edit tools/run-libretro-checks.sh "s/libretro-dma-list\.cpr)/libretro-dma-lizt.cpr)/"'
 expect_reject 'stale outside-the-bundle sentence in the guide' 'docs/playtest.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>docs/playtest.md'
 expect_reject 'stale outside-the-bundle sentence in README' 'README.md places a cartridge outside the playtest bundle' 'printf "%s\n" "These cartridges are not part of the playtest bundle." >>README.md'
