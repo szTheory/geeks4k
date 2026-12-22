@@ -314,8 +314,9 @@ changes.
   measured highest tone, power above 12 kHz fell from 87.5 percent to 3.2
   percent of full-scale total power, and low tones and constant levels keep
   their amplitude. The reference is an ideal box average, not a GX4000
-  recording. Audio has never been listened to, so how the quieter high tones
-  sound is not known. The level table is unchanged.
+  recording. Music and effects were heard in the 2026-12-21 Deck QA run, while
+  the quieter high tones remain unlistened, so how they sound is not known. The
+  level table is unchanged.
 
 Legacy gate-array half-intensity colours use the Plus/GX4000 level, so
 half-bright colours are darker; full-bright and black are unchanged. The legacy

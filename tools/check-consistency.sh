@@ -350,7 +350,7 @@ if [ -f "$guide" ]; then
     fi
 fi
 
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|live pacing on this build is not yet measured|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|live pacing on this build is not yet measured|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|quieter high tones remain unlistened|not a GX4000 recording'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -475,10 +475,25 @@ for name in 768x272 177:136 'high tones are quieter'; do
     section "$guide" 'Limits' | grep -qF -- "$name" ||
         fail "$guide limits lack: $name"
 done
-for name in 768x272 177:136 'high tones are quieter'; do
-    section "$notes" 'What changed since 0.11.0' | grep -qF -- "$name" ||
-        fail "$notes change list lacks: $name"
+for name in 768x272 177:136; do
+    section "$notes" 'The picture' | grep -qF -- "$name" ||
+        fail "$notes picture lacks: $name"
 done
+section "$notes" 'Sound' | grep -qF -- 'High tones are quieter' ||
+    fail "$notes sound lacks: High tones are quieter"
+# The notes' v0.14.0-era facts and the VSYNC rules moved out of its change list
+# into the sections that still state them, so each pin follows its fact.
+for name in 'stride of 2304' 'A started VSYNC pulse is now counted to its width' \
+    'resynchronises only on a VSYNC rising edge' 'Plus/GX4000 level' \
+    'half-bright colours are darker' 'value 6 of 15' \
+    'no GX4000 hardware was measured'; do
+    section "$notes" 'The picture' | grep -qF -- "$name" ||
+        fail "$notes picture lacks: $name"
+done
+grep -Fxq '## What changed since 0.15.0' "$notes" ||
+    fail "$notes heading is not: ## What changed since 0.15.0"
+norm "$notes" | grep -qF 'reset stack' ||
+    fail "$notes omits the C2 support boundary: reset stack"
 
 # Wordings that would claim more than the recorded evidence. The negated
 # sentences the documents carry do not match them.

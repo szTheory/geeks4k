@@ -173,16 +173,27 @@ for f in docs/playtest.md docs/release-notes.md; do
         'DMA interrupt behaviour was measured' \
         'high tones are quieter' 'never been listened to' 'not a GX4000 recording'; do
         # Join wrapped lines first, so the phrase is removed wherever it breaks.
+        needle=$phrase
         case $phrase in
-            768x272|177:136|'high tones are quieter')
+            768x272|177:136)
                 case $f in
                     docs/playtest.md) want="$f limits lack: $phrase" ;;
-                    *) want="$f change list lacks: $phrase" ;;
+                    *) want="$f picture lacks: $phrase" ;;
                 esac ;;
+            'high tones are quieter')
+                case $f in
+                    docs/playtest.md) want="$f limits lack: $phrase" ;;
+                    docs/release-notes.md)
+                        needle='High tones are quieter'
+                        want="$f sound lacks: $needle" ;;
+                esac ;;
+            'never been listened to')
+                needle='quieter high tones remain unlistened'
+                want="$f lacks the phrase: $needle" ;;
             *) want="$f lacks the phrase: $phrase" ;;
         esac
         expect_reject "$f loses $phrase" "$want" \
-            "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$phrase/removed/g'"
+            "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' $f >$f.joined && mv $f.joined $f && edit $f 's/$needle/removed/g'"
     done
 done
 for f in docs/playtest.md docs/release-notes.md; do
@@ -206,6 +217,14 @@ for f in docs/playtest.md docs/release-notes.md; do
     expect_reject "$f affirms soft scroll measurement" "$f does not say the soft scroll behaviour is unmeasured" \
         "edit $f 's/None of the following soft scroll/All of the following soft scroll/'"
 done
+# The notes baseline and the C2 support boundary are part of the public record,
+# so a reverted heading or a dropped boundary is refused by name.
+expect_reject 'notes heading names the wrong baseline' \
+    'docs/release-notes.md heading is not: ## What changed since 0.15.0' \
+    'edit docs/release-notes.md "s/^## What changed since 0.15.0/## What changed since 0.11.0/"'
+expect_reject 'notes lose the C2 support boundary' \
+    'docs/release-notes.md omits the C2 support boundary: reset stack' \
+    "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/release-notes.md >docs/release-notes.md.joined && mv docs/release-notes.md.joined docs/release-notes.md && edit docs/release-notes.md 's/reset stack/reset state/'"
 expect_reject 'guide affirms interrupt measurement' 'docs/playtest.md does not say the DMA interrupt behaviour is unmeasured' 'edit docs/playtest.md "s/None of this DMA interrupt/All of this DMA interrupt/"'
 expect_reject 'README affirms interrupt measurement' 'README.md does not say: None of this DMA interrupt' 'edit README.md "s/None of this$/All of this/"'
 expect_reject 'README affirms soft scroll measurement' 'README.md does not say: None of this was measured' 'edit README.md "s/None of this was measured/All of this was measured/"'
