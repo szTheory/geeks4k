@@ -22,10 +22,6 @@ void gx4000_asic_crtc_select(gx4000_asic *asic, uint8_t value)
             asic->unlocked = false; /* Matched through cd: relock. */
         if (asic->lock_progress >= (unsigned)sizeof(key))
             asic->unlocked = true; /* Whole key matched: unlock. */
-    } else if (asic->lock_progress == 14) {
-        /* The byte after cd may be any value; it completes the unlock. */
-        ++asic->lock_progress;
-        asic->unlocked = true;
     }
 }
 

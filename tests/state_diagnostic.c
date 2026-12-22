@@ -687,6 +687,23 @@ static void hostile(void)
     patch_psg_triple(patched, 84, 0, 1242360);
     expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
 
+    /* A phase at the static GX4000_TICK_RATE bound has residual 16,000 at
+     * interval 83, so both relational checks pass and only the static bound
+     * catches it. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 83, GX4000_TICK_RATE, 0);
+    expect_refusal(machine, patched, GX4000_STATE_SIZE, GX4000_STATE_FIELD);
+
+    /* The accepted phase-residual endpoints: 0 and 47,999 are reachable and
+     * must load. */
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE, 0);
+    expect_accepted(machine, patched);
+    memcpy(patched, valid, GX4000_STATE_SIZE);
+    patch_psg_triple(patched, 82,
+                     82u * GX4000_AUDIO_RATE + GX4000_AUDIO_RATE - 1u, 0);
+    expect_accepted(machine, patched);
+
     /* A negative phase residual is refused. */
     memcpy(patched, valid, GX4000_STATE_SIZE);
     patch_psg_triple(patched, 83, 83u * GX4000_AUDIO_RATE - 1u, 83 * 14790);
@@ -1243,29 +1260,48 @@ static void emit_state(const char *path)
 
 /* QUAL-02: every state the core produces at a tick boundary reloads. A full PSG
  * interval is at most ceil(GX4000_TICK_RATE / GX4000_AUDIO_RATE) = 84 ticks, so
- * the initial boundary plus 84 one-tick advances covers tick 0 through tick 84
- * inclusive (85 boundaries), both ends included. Each boundary is saved, its
- * envelope checked, then reloaded before the next tick. */
+ * the sweep aligns to the start of an interval (interval_ticks 0) and then saves
+ * at each of the 84 boundaries 0 through 83, both ends included. Each boundary
+ * is saved, its envelope checked, then reloaded before the next tick. */
 static void tick_sweep(void)
 {
     const fixture image = state_fixture();
     gx4000 *machine = boot(&image);
     CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
 
+    /* Align to the start of a PSG interval so the sweep covers the maximum
+     * interval_ticks (83), not only the tail of an arbitrary one. */
+    for (unsigned guard = 0; guard < 2 * GX4000_AUDIO_RATE; ++guard) {
+        int32_t sum = 0;
+        uint32_t ticks = 0;
+        gx4000_diagnostic_interval(machine, &sum, &ticks);
+        if (ticks == 0)
+            break;
+        CHECK(gx4000_advance(machine, 1));
+    }
+
     uint8_t *state = malloc(GX4000_STATE_SIZE);
     CHECK(state != NULL);
-    CHECK(gx4000_save_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
-    expect_envelope(state);
-    CHECK(gx4000_load_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
-
-    unsigned boundaries = 1;
-    for (unsigned tick = 1; tick <= 84; ++tick) {
-        CHECK(gx4000_advance(machine, 1));
+    unsigned boundaries = 0;
+    unsigned min_interval = 255, max_interval = 0;
+    /* Two full intervals' worth of one-tick boundaries; interval_ticks runs
+     * 0..83 across them, so both ends are exercised. */
+    for (unsigned tick = 0; tick < 2 * 84; ++tick) {
+        int32_t sum = 0;
+        uint32_t ticks = 0;
+        gx4000_diagnostic_interval(machine, &sum, &ticks);
+        if (ticks < min_interval)
+            min_interval = ticks;
+        if (ticks > max_interval)
+            max_interval = ticks;
         CHECK(gx4000_save_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
         expect_envelope(state);
         CHECK(gx4000_load_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
         ++boundaries;
+        CHECK(gx4000_advance(machine, 1));
     }
+    CHECK(min_interval == 0);
+    CHECK(max_interval == 83);
 
     printf("TICK-SWEEP boundaries=%u last_tick=%llu\n", boundaries,
            (unsigned long long)machine->hw.ticks);
