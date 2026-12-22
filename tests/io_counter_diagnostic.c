@@ -1086,6 +1086,59 @@ static void ring_case(void)
     }
     CHECK(expected == GX4000_DIAGNOSTIC_IO_RING + 1);
 
+    /* The ordered ring pins kind, key and value, not only sequence. The last
+     * mixed OUT (port 0x0500, value 0x45) decodes to upper bank, PPI and CRTC;
+     * the machine executes the PPI write before the CRTC write, so the four
+     * entries ending at the last crtc_write must read port_write, upper_bank,
+     * ppi_write, crtc_write. DMA line entries recorded after the program halts
+     * follow them and are not part of this window. */
+    const char *tail[4] = {NULL, NULL, NULL, NULL};
+    size_t tail_count = 0;
+    size_t ring_lines_seen = 0;
+    size_t last_crtc_write = 0;
+    for (size_t i = 0; i < got.count; ++i) {
+        if (strncmp(got.line[i], "IO-COUNTER io-ring ", 19) != 0)
+            continue;
+        ++ring_lines_seen;
+        if (strstr(got.line[i], " kind=crtc_write ") != NULL)
+            last_crtc_write = ring_lines_seen;
+    }
+    CHECK(last_crtc_write >= 4);
+    ring_lines_seen = 0;
+    {
+        const size_t first = last_crtc_write - 4;
+        size_t out = 0;
+        for (size_t i = 0; i < got.count && out < 4; ++i) {
+            if (strncmp(got.line[i], "IO-COUNTER io-ring ", 19) != 0)
+                continue;
+            if (ring_lines_seen >= first)
+                tail[out++] = got.line[i];
+            ++ring_lines_seen;
+        }
+        tail_count = out;
+    }
+    CHECK(tail_count == 4);
+    static const struct {
+        const char *kind;
+        unsigned key;
+        unsigned value;
+    } expected_tail[] = {
+        {"port_write", 0x0500, 0x45},
+        {"upper_bank", 0x0000, 0x45},
+        {"ppi_write", 0x0001, 0x45},
+        {"crtc_write", 0x0004, 0x45}
+    };
+    for (size_t i = 0; i < 4; ++i) {
+        unsigned seq = 0, key = 0, value = 0;
+        char kind[24] = {0};
+        CHECK(sscanf(tail[i],
+                     "IO-COUNTER io-ring seq=%u kind=%23[^ ] key=%x value=%x",
+                     &seq, kind, &key, &value) == 4);
+        CHECK(strcmp(kind, expected_tail[i].kind) == 0);
+        CHECK(key == expected_tail[i].key);
+        CHECK(value == expected_tail[i].value);
+    }
+
     /* The newest pc-ring entry is the most recently released fetch. */
     const char *last_pc = NULL;
     for (size_t i = 0; i < got.count; ++i)
@@ -1140,6 +1193,10 @@ static void ring_case(void)
     CHECK(state.tick == gx4000_diagnostic_ticks(snapshot_machine));
     CHECK(state.asic_unlocked ==
           gx4000_diagnostic_asic_unlocked(snapshot_machine));
+    /* Fixture A writes CRTC R3 = 0x8E and R8 = 0xAA; a zeroed or misread
+     * snapshot would fail here. */
+    CHECK(state.crtc_reg[3] == 0x8E);
+    CHECK(state.crtc_reg[8] == 0xAA);
     gx4000_destroy(snapshot_machine);
 }
 

@@ -367,20 +367,6 @@ static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
             gx4000_io_counter_io_ring(counter, GX4000_IO_RING_UPPER_BANK, 0,
                                       value, &context);
         }
-        if ((port & 0x4000) == 0) {
-            const unsigned r1r0 = (port >> 8) & 3;
-            if (r1r0 == 0) {
-                gx4000_io_counter_crtc_select(counter, value, &context);
-                gx4000_io_counter_io_ring(counter, GX4000_IO_RING_CRTC_SELECT,
-                                          value & 31, value, &context);
-            } else if (r1r0 == 1) {
-                gx4000_io_counter_crtc_write(counter, hw->crtc.select, value,
-                                             &context);
-                gx4000_io_counter_io_ring(counter, GX4000_IO_RING_CRTC_WRITE,
-                                          hw->crtc.select & 31, value,
-                                          &context);
-            }
-        }
     }
     if ((port & 0xc000) == 0x4000)
         gate_array_write(hw, value);
@@ -388,6 +374,26 @@ static void port_write(gx4000_hardware *hw, uint16_t port, uint8_t value)
         hw->upper_bank = value >= 128 ? value & 31 : 1;
     if ((port & 0x0800) == 0)
         ppi_write(hw, (port >> 8) & 3, value);
+    /* The CRTC side is recorded after ppi_write: the machine executes the PPI
+     * write first, and a port that decodes to both devices (bits 11 and 14
+     * clear) must not show the CRTC entry before the PPI entry in the ordered
+     * ring. */
+    if (counter != NULL && (port & 0x4000) == 0) {
+        const gx4000_io_counter_context context = {
+            hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+        };
+        const unsigned r1r0 = (port >> 8) & 3;
+        if (r1r0 == 0) {
+            gx4000_io_counter_crtc_select(counter, value, &context);
+            gx4000_io_counter_io_ring(counter, GX4000_IO_RING_CRTC_SELECT,
+                                      value & 31, value, &context);
+        } else if (r1r0 == 1) {
+            gx4000_io_counter_crtc_write(counter, hw->crtc.select, value,
+                                         &context);
+            gx4000_io_counter_io_ring(counter, GX4000_IO_RING_CRTC_WRITE,
+                                      hw->crtc.select & 31, value, &context);
+        }
+    }
     if ((port & 0x4000) != 0)
         return;
 
