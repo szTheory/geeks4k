@@ -23,7 +23,8 @@
  *   cmake --build <build-dir> --target boot_loop_localize
  *
  * Usage:
- *   boot-loop-localize --bound-frames N [--chunk-frames N] -- CPR...
+ *   boot-loop-localize --bound-frames N [--chunk-frames N]
+ *                      [--libretro-core PATH] -- CPR...
  *
  * The output never names an input path, a commercial title or a cartridge
  * digest; a private wrapper supplies the labels.
@@ -37,6 +38,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if !defined(_WIN32)
+#include <dlfcn.h>
+
+#include "third_party/libretro.h"
+#endif
+
 /* One PAL frame at the core's own rate: 64 characters x 312 lines x 4 ticks. */
 enum { PAL_FRAME_TICKS = 64 * 312 * 4 };
 
@@ -48,7 +55,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: boot-loop-localize --bound-frames N [--chunk-frames N] "
-            "-- CPR...\n");
+            "[--libretro-core PATH] -- CPR...\n");
     exit(2);
 }
 
@@ -250,10 +257,150 @@ static void print_state(int index, const gx4000_diagnostic_state *state)
 }
 #endif
 
+#if !defined(_WIN32)
+/* The libretro-surface probe measures the path RetroArch calls: retro_run()
+ * and the core's own video_refresh delivery. It is separate from the guest
+ * frame count, because submit_video() calls the frontend callback even when
+ * gx4000_get_frame() returns false. It never prints the core or cart path. */
+typedef struct {
+    uint64_t calls;
+    uint64_t distinct;
+} surface_result;
+
+static uint64_t surface_calls;
+static uint64_t surface_distinct;
+static uint64_t surface_last_hash;
+static bool surface_have_hash;
+
+static void surface_video_refresh(const void *data, unsigned width,
+                                  unsigned height, size_t pitch)
+{
+    (void)width;
+    ++surface_calls;
+    if (data == NULL)
+        return;
+    const uint64_t hash = fnv1a64(data, pitch * height);
+    if (!surface_have_hash || hash != surface_last_hash) {
+        ++surface_distinct;
+        surface_last_hash = hash;
+        surface_have_hash = true;
+    }
+}
+
+static bool surface_environment(unsigned command, void *data)
+{
+    if (command == RETRO_ENVIRONMENT_SET_PIXEL_FORMAT)
+        return data != NULL &&
+               *(const enum retro_pixel_format *)data ==
+                   RETRO_PIXEL_FORMAT_XRGB8888;
+    if (command == RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS)
+        return true;
+    return false;
+}
+
+static void surface_audio_sample(int16_t left, int16_t right)
+{
+    (void)left;
+    (void)right;
+}
+
+static size_t surface_audio_batch(const int16_t *data, size_t frames)
+{
+    (void)data;
+    return frames;
+}
+
+static void surface_input_poll(void)
+{
+}
+
+static int16_t surface_input_state(unsigned port, unsigned device,
+                                   unsigned index, unsigned id)
+{
+    (void)port;
+    (void)device;
+    (void)index;
+    (void)id;
+    return 0;
+}
+
+#define LOAD_SYMBOL(name)                                                     \
+    do {                                                                      \
+        *(void **)(&name) = dlsym(library, #name);                            \
+        if ((name) == NULL) {                                                 \
+            dlclose(library);                                                 \
+            return false;                                                     \
+        }                                                                     \
+    } while (0)
+
+/* Load the core, deliver the same callback path RetroArch uses, run it exactly
+ * bound times and report surface deliveries. Returns false on a load failure;
+ * the caller refuses the title rather than inventing a surface fact. */
+static bool run_surface(const char *core_path, const char *cart_path,
+                        const uint8_t *bytes, size_t size, uint64_t bound,
+                        surface_result *out)
+{
+    surface_calls = 0;
+    surface_distinct = 0;
+    surface_last_hash = 0;
+    surface_have_hash = false;
+
+    void *library = dlopen(core_path, RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL)
+        return false;
+
+    void (*retro_set_environment)(retro_environment_t);
+    void (*retro_set_video_refresh)(retro_video_refresh_t);
+    void (*retro_set_audio_sample)(retro_audio_sample_t);
+    void (*retro_set_audio_sample_batch)(retro_audio_sample_batch_t);
+    void (*retro_set_input_poll)(retro_input_poll_t);
+    void (*retro_set_input_state)(retro_input_state_t);
+    void (*retro_init)(void);
+    bool (*retro_load_game)(const struct retro_game_info *);
+    void (*retro_run)(void);
+    void (*retro_deinit)(void);
+    LOAD_SYMBOL(retro_set_environment);
+    LOAD_SYMBOL(retro_set_video_refresh);
+    LOAD_SYMBOL(retro_set_audio_sample);
+    LOAD_SYMBOL(retro_set_audio_sample_batch);
+    LOAD_SYMBOL(retro_set_input_poll);
+    LOAD_SYMBOL(retro_set_input_state);
+    LOAD_SYMBOL(retro_init);
+    LOAD_SYMBOL(retro_load_game);
+    LOAD_SYMBOL(retro_run);
+    LOAD_SYMBOL(retro_deinit);
+
+    retro_set_environment(surface_environment);
+    retro_set_video_refresh(surface_video_refresh);
+    retro_set_audio_sample(surface_audio_sample);
+    retro_set_audio_sample_batch(surface_audio_batch);
+    retro_set_input_poll(surface_input_poll);
+    retro_set_input_state(surface_input_state);
+    retro_init();
+
+    const struct retro_game_info game = {cart_path, bytes, size, NULL};
+    if (!retro_load_game(&game)) {
+        retro_deinit();
+        dlclose(library);
+        return false;
+    }
+
+    for (uint64_t f = 0; f < bound; ++f)
+        retro_run();
+
+    retro_deinit();
+    dlclose(library);
+    out->calls = surface_calls;
+    out->distinct = surface_distinct;
+    return true;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     uint64_t bound = 0;
     uint64_t chunk = 1;
+    const char *core_path = NULL;
     bool have_bound = false;
     int first = -1;
     for (int i = 1; i < argc; ++i) {
@@ -268,6 +415,8 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--chunk-frames") == 0 && i + 1 < argc) {
             if (!parse_frames(argv[++i], &chunk))
                 usage();
+        } else if (strcmp(argv[i], "--libretro-core") == 0 && i + 1 < argc) {
+            core_path = argv[++i];
         } else {
             usage();
         }
@@ -299,7 +448,7 @@ int main(int argc, char **argv)
         }
 #endif
         const gx4000_status status = gx4000_load(machine, bytes, size);
-        free(bytes);
+        /* bytes stays alive for the optional surface probe below. */
 
         run_result result;
         memset(&result, 0, sizeof(result));
@@ -378,7 +527,31 @@ int main(int argc, char **argv)
                    (unsigned)fetches[f].opcode, fetches[f].tick);
 #endif
 
+        if (core_path != NULL) {
+#if defined(_WIN32)
+            printf("BOOT-SURFACE index=%d unavailable=1\n", index);
+#else
+            surface_result surface;
+            if (!run_surface(core_path, argv[i], bytes, size, bound,
+                             &surface)) {
+                fprintf(stderr,
+                        "boot-loop-localize: cannot probe the libretro core "
+                        "for cartridge %d\n",
+                        index);
+                gx4000_destroy(machine);
+                free(bytes);
+                return 2;
+            }
+            printf("BOOT-SURFACE index=%d calls=%llu distinct=%llu"
+                   " guest_frames=%llu\n",
+                   index, (unsigned long long)surface.calls,
+                   (unsigned long long)surface.distinct,
+                   (unsigned long long)result.frames);
+#endif
+        }
+
         gx4000_destroy(machine);
+        free(bytes);
     }
     return 0;
 }
