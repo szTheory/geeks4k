@@ -961,7 +961,7 @@ static gx4000_status validate_fields(const gx4000_hardware *hw)
             return GX4000_STATE_FIELD;
     if (hw->psg.selected > 15 || hw->psg.envelope_step > 15 ||
         hw->psg.envelope_attack > 15 || hw->psg.noise_counter > 31 ||
-        hw->psg.interval_ticks > 84)
+        hw->psg.interval_ticks > 83)
         return GX4000_STATE_FIELD;
     for (unsigned i = 0; i < 3; ++i)
         if (hw->psg.tone_counter[i] > 4095)
@@ -971,6 +971,21 @@ static gx4000_status validate_fields(const gx4000_hardware *hw)
         hw->psg.sample_phase >= (uint32_t)GX4000_TICK_RATE)
         return GX4000_STATE_FIELD;
     if (hw->psg.mix_sum > 1242360 || hw->psg.mix_sum < -1242360)
+        return GX4000_STATE_FIELD;
+
+    /* The three PSG audio counters are maintained relationally at every tick
+     * boundary: the stored sample phase is the interval's own remainder, and
+     * the mix sum cannot exceed the sum of the interval's per-tick samples. A
+     * crafted state that breaks either relation is refused here, before the
+     * live commit, so the loader never accepts a state it would refuse to
+     * reload. */
+    const int64_t phase_residual = (int64_t)hw->psg.sample_phase -
+                                   (int64_t)hw->psg.interval_ticks *
+                                       GX4000_AUDIO_RATE;
+    if (phase_residual < 0 || phase_residual >= GX4000_AUDIO_RATE)
+        return GX4000_STATE_FIELD;
+    if (hw->psg.mix_sum > (int32_t)hw->psg.interval_ticks * 14790 ||
+        hw->psg.mix_sum < -(int32_t)hw->psg.interval_ticks * 14790)
         return GX4000_STATE_FIELD;
 
     /* Fidelity and determinism bounds. */
