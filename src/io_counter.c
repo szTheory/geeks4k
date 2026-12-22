@@ -145,6 +145,20 @@ void gx4000_io_counter_dma(gx4000_io_counter *counter, unsigned kind,
     }
 }
 
+/* Wrapping append with a saturating count. The index is an unsigned counter
+ * modulo a compile-time capacity, so no caller value reaches an array bound. */
+void gx4000_io_counter_fetch_ring(gx4000_io_counter *counter,
+                                  const gx4000_fetch *fetch,
+                                  const gx4000_io_counter_context *context)
+{
+    (void)context;
+    gx4000_pc_ring *ring = &counter->pc_ring;
+    ring->entry[ring->next] = *fetch;
+    ring->next = (ring->next + 1) % GX4000_DIAGNOSTIC_PC_RING;
+    if (ring->count < GX4000_DIAGNOSTIC_PC_RING)
+        ++ring->count;
+}
+
 static void emit_hex_bucket(gx4000_io_counter_emit emit, void *emit_context,
                             const char *tag, unsigned index,
                             const gx4000_io_bucket *bucket)
@@ -334,4 +348,27 @@ void gx4000_io_counter_report(const gx4000_io_counter *counter, uint64_t ticks,
         if (counter->dma[i].count != 0)
             emit_dma(emit, emit_context, dma_names[i], &counter->dma[i]);
     emit(emit_context, "IO-COUNTER end");
+}
+
+/* Emit the rings oldest to newest. The oldest live entry sits count positions
+ * behind the write index; a partially filled ring starts at zero. */
+void gx4000_io_counter_ring_report(const gx4000_io_counter *counter,
+                                   gx4000_io_counter_emit emit,
+                                   void *emit_context)
+{
+    const gx4000_pc_ring *ring = &counter->pc_ring;
+    const unsigned start =
+        (ring->next + GX4000_DIAGNOSTIC_PC_RING - ring->count) %
+        GX4000_DIAGNOSTIC_PC_RING;
+    for (unsigned i = 0; i < ring->count; ++i) {
+        const gx4000_fetch *entry =
+            &ring->entry[(start + i) % GX4000_DIAGNOSTIC_PC_RING];
+        char line[192];
+        snprintf(line, sizeof(line),
+                 "IO-COUNTER pc-ring seq=%u address=%04X opcode=%02X "
+                 "tick=%llu",
+                 i + 1, (unsigned)entry->address, (unsigned)entry->opcode,
+                 (unsigned long long)entry->tick);
+        emit(emit_context, line);
+    }
 }

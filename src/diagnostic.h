@@ -5,11 +5,26 @@
 
 enum { GX4000_TRACE_LENGTH = 16 };
 
+/* Diagnostic-only rings, separate from the 16-entry saved-state trace. They
+ * live inside the runtime-allocated gx4000_io_counter, which src/state.c
+ * excludes from the saved-state payload, so GX4000_TRACE_LENGTH, machine.trace
+ * and GX4000_STATE_SIZE stay unchanged. Capacities are compile-time constants
+ * and every write indexes with an unsigned counter modulo the capacity. */
+enum { GX4000_DIAGNOSTIC_PC_RING = 64, GX4000_DIAGNOSTIC_IO_RING = 64 };
+
 typedef struct {
     uint64_t tick; /* The tick that released WAIT for this opcode fetch. */
     uint16_t address;
     uint8_t opcode;
 } gx4000_fetch;
+
+/* The last GX4000_DIAGNOSTIC_PC_RING released opcode fetches, oldest to
+ * newest. count saturates at the capacity. */
+typedef struct {
+    gx4000_fetch entry[GX4000_DIAGNOSTIC_PC_RING];
+    uint32_t next;
+    uint32_t count;
+} gx4000_pc_ring;
 
 typedef struct {
     uint64_t frame_start;
@@ -92,7 +107,31 @@ typedef struct {
     uint64_t total_gate_array, total_upper_bank;
     uint64_t total_asic_read, total_asic_write;
     uint64_t total_dma_line, total_dma_active_line, total_dma_slot, total_dma_load;
+    gx4000_pc_ring pc_ring;
 } gx4000_io_counter;
+
+/* Additive diagnostic snapshot: CRTC/PPI/ASIC/ink at the current tick. It is
+ * read-only, carries no saved-state field and changes no machine state. */
+typedef struct {
+    uint64_t tick;
+    uint64_t frame_number;
+    unsigned line;
+    unsigned column;
+    unsigned crtc_select;
+    bool vsync;
+    bool armed;
+    uint8_t crtc_reg[18];
+    uint8_t ppi_a;
+    uint8_t ppi_c;
+    uint8_t ppi_control;
+    uint16_t ink[32];
+    bool asic_unlocked;
+    uint8_t asic_rmr2;
+    uint8_t asic_ivr;
+    uint8_t asic_pri;
+    uint8_t asic_split_line;
+    uint16_t asic_split_address;
+} gx4000_diagnostic_state;
 
 void gx4000_io_counter_port_read(gx4000_io_counter *counter, uint16_t port,
                                  const gx4000_io_counter_context *context);
@@ -127,8 +166,14 @@ void gx4000_io_counter_ay(gx4000_io_counter *counter, unsigned kind,
                           const gx4000_io_counter_context *context);
 void gx4000_io_counter_dma(gx4000_io_counter *counter, unsigned kind,
                            const gx4000_io_counter_context *context);
+void gx4000_io_counter_fetch_ring(gx4000_io_counter *counter,
+                                  const gx4000_fetch *fetch,
+                                  const gx4000_io_counter_context *context);
 void gx4000_io_counter_report(const gx4000_io_counter *counter, uint64_t ticks,
                               gx4000_io_counter_emit emit, void *emit_context);
+void gx4000_io_counter_ring_report(const gx4000_io_counter *counter,
+                                   gx4000_io_counter_emit emit,
+                                   void *emit_context);
 
 bool gx4000_diagnostic_io_counter_enable(gx4000 *machine);
 void gx4000_diagnostic_io_counter_disable(gx4000 *machine);
@@ -136,6 +181,11 @@ void gx4000_diagnostic_io_counter_reset(gx4000 *machine);
 void gx4000_diagnostic_io_counter_report(const gx4000 *machine,
                                          gx4000_io_counter_emit emit,
                                          void *context);
+/* Emit the last-N rings oldest to newest. Emits nothing when the counter is
+ * disabled or empty, so a reset machine yields zero ring lines. */
+void gx4000_diagnostic_io_counter_ring_report(const gx4000 *machine,
+                                              gx4000_io_counter_emit emit,
+                                              void *context);
 
 /* The absolute wire offset (including the 24-byte header, so it indexes the
  * whole state buffer) and the total wire size of a named saved-state
@@ -166,5 +216,9 @@ uint8_t gx4000_diagnostic_ay_volume_a(const gx4000 *machine);
 uint8_t gx4000_diagnostic_ay_register(const gx4000 *machine, unsigned reg);
 /* The running sum and tick count of the PCM interval in progress. */
 void gx4000_diagnostic_interval(const gx4000 *machine, int32_t *sum, uint32_t *ticks);
+gx4000_diagnostic_state gx4000_diagnostic_snapshot(const gx4000 *machine);
+/* The smallest period in 1, 2, 4, 8 or 16 that the last 2p PC-ring addresses
+ * repeat, or 0 when none does. Requires the counter enabled. */
+unsigned gx4000_diagnostic_loop_period(const gx4000 *machine);
 
 #endif

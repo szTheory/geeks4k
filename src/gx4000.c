@@ -658,6 +658,14 @@ static void clock_cpu(gx4000 *machine)
         hw->released.tick = hw->ticks;
         if (hw->fetched < GX4000_TRACE_LENGTH)
             hw->trace[hw->fetched++] = hw->released;
+        /* The diagnostic ring is separate from the saved-state trace. */
+        if (hw->io_counter != NULL) {
+            const gx4000_io_counter_context context = {
+                hw->ticks, (unsigned)hw->fetched, hw->crtc.line, hw->asic.rmr2
+            };
+            gx4000_io_counter_fetch_ring(hw->io_counter, &hw->released,
+                                         &context);
+        }
     }
     pins = z80_tick(&hw->cpu, pins);
     /* Reads and writes take effect on the tick that requests them, which can be
@@ -917,6 +925,15 @@ void gx4000_diagnostic_io_counter_report(const gx4000 *machine,
                              context);
 }
 
+void gx4000_diagnostic_io_counter_ring_report(const gx4000 *machine,
+                                              gx4000_io_counter_emit emit,
+                                              void *context)
+{
+    if (machine->hw.io_counter == NULL)
+        return;
+    gx4000_io_counter_ring_report(machine->hw.io_counter, emit, context);
+}
+
 uint8_t gx4000_diagnostic_ram(const gx4000 *machine, uint16_t address)
 {
     return machine->hw.ram[address];
@@ -968,4 +985,56 @@ void gx4000_diagnostic_interval(const gx4000 *machine, int32_t *sum, uint32_t *t
 {
     *sum = machine->hw.psg.mix_sum;
     *ticks = machine->hw.psg.interval_ticks;
+}
+
+gx4000_diagnostic_state gx4000_diagnostic_snapshot(const gx4000 *machine)
+{
+    const gx4000_hardware *hw = &machine->hw;
+    gx4000_diagnostic_state state = {0};
+    state.tick = hw->ticks;
+    state.frame_number = hw->crtc.frame_number;
+    state.line = hw->crtc.line;
+    state.column = hw->crtc.column;
+    state.crtc_select = hw->crtc.select;
+    state.vsync = hw->crtc.vsync;
+    state.armed = hw->crtc.armed;
+    memcpy(state.crtc_reg, hw->crtc.reg, sizeof(state.crtc_reg));
+    state.ppi_a = hw->ppi.a;
+    state.ppi_c = hw->ppi.c;
+    state.ppi_control = hw->ppi.control;
+    memcpy(state.ink, hw->asic.ink, sizeof(state.ink));
+    state.asic_unlocked = hw->asic.unlocked;
+    state.asic_rmr2 = hw->asic.rmr2;
+    state.asic_ivr = hw->asic.ivr;
+    state.asic_pri = hw->asic.pri;
+    state.asic_split_line = hw->asic.split_line;
+    state.asic_split_address = hw->asic.split_address;
+    return state;
+}
+
+unsigned gx4000_diagnostic_loop_period(const gx4000 *machine)
+{
+    const gx4000_io_counter *counter = machine->hw.io_counter;
+    if (counter == NULL)
+        return 0;
+    const gx4000_pc_ring *ring = &counter->pc_ring;
+    static const unsigned periods[] = {1, 2, 4, 8, 16};
+    for (size_t k = 0; k < sizeof(periods) / sizeof(periods[0]); ++k) {
+        const unsigned period = periods[k];
+        if (ring->count < 2 * period)
+            continue;
+        bool match = true;
+        for (unsigned i = 1; i <= period && match; ++i) {
+            const unsigned newer = (ring->next + GX4000_DIAGNOSTIC_PC_RING - i) %
+                                   GX4000_DIAGNOSTIC_PC_RING;
+            const unsigned older =
+                (ring->next + GX4000_DIAGNOSTIC_PC_RING - i - period) %
+                GX4000_DIAGNOSTIC_PC_RING;
+            if (ring->entry[newer].address != ring->entry[older].address)
+                match = false;
+        }
+        if (match)
+            return period;
+    }
+    return 0;
 }
