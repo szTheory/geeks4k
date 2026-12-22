@@ -48,8 +48,9 @@ if(BUILD_TESTING)
     # The boot-loop localizer is a diagnostic tool, not a test. It lives under
     # tools/ and is outside the release bundle.
     add_executable(boot_loop_localize tools/boot-loop-localize.c)
-    target_link_libraries(boot_loop_localize PRIVATE geeks4k_machine)
+    target_link_libraries(boot_loop_localize PRIVATE geeks4k_machine ${CMAKE_DL_LIBS})
     target_include_directories(boot_loop_localize PRIVATE src)
+    target_compile_definitions(boot_loop_localize PRIVATE GEEKS4K_BOOT_RINGS=1)
     add_test(NAME gx4000_boot COMMAND cartridge_diagnostic boot)
     add_test(NAME gx4000_wait COMMAND cartridge_diagnostic wait)
     add_test(NAME gx4000_cpr_refusal COMMAND cartridge_diagnostic refusal)

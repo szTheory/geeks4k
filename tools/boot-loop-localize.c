@@ -3,8 +3,9 @@
  * machine.
  *
  * It runs each cartridge named after the "--" separator for a fixed number of
- * PAL frames with no input, then prints one neutral evidence line, the last-N
- * PC ring, the machine state at the bound and the existing I/O counter report.
+ * PAL frames with no input, then prints one neutral evidence line and, when
+ * the diagnostic capture is compiled in, the last-N PC ring, the last-N I/O
+ * ring, the machine state at the bound and the existing I/O counter report.
  * The decision shape (a fixed machine-time bound, a fixed stop order and an
  * evidence-only report that carries counts but never a path, a wall-clock time
  * or a verdict word) follows the private black-screen harness. This is a
@@ -13,11 +14,16 @@
  * It uses only the public gx4000_* API plus the internal diagnostic header. It
  * lives under tools/ and is outside the release bundle.
  *
+ * The ring, snapshot and loop accessors were added after tag v0.14.0, so every
+ * reference to them sits inside #ifdef GEEKS4K_BOOT_RINGS. Building the same
+ * source against v0.14.0 (the guard undefined) prints rings=unavailable and
+ * loop=unavailable and falls back to the base fetch accessor.
+ *
  * Build (from the checkout root, after configuring a build with BUILD_TESTING):
  *   cmake --build <build-dir> --target boot_loop_localize
  *
  * Usage:
- *   boot-loop-localize --bound-frames N -- CPR...
+ *   boot-loop-localize --bound-frames N [--chunk-frames N] -- CPR...
  *
  * The output never names an input path, a commercial title or a cartridge
  * digest; a private wrapper supplies the labels.
@@ -41,12 +47,15 @@ enum { CPR_MAX_BYTES = 12 + 32 * (8 + 16384) };
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: boot-loop-localize --bound-frames N -- CPR...\n");
+            "usage: boot-loop-localize --bound-frames N [--chunk-frames N] "
+            "-- CPR...\n");
     exit(2);
 }
 
-/* A positive decimal with no sign, whitespace or trailing characters. */
-static bool parse_bound(const char *text, uint64_t *out)
+/* A positive decimal with no sign, whitespace or trailing characters. The
+ * frame count is also required to fit the tick argument of gx4000_advance, so
+ * value * PAL_FRAME_TICKS must not exceed UINT32_MAX. */
+static bool parse_frames(const char *text, uint64_t *out)
 {
     if (text == NULL || *text == '\0')
         return false;
@@ -59,7 +68,7 @@ static bool parse_bound(const char *text, uint64_t *out)
             return false;
         value = value * 10 + digit;
     }
-    if (value == 0)
+    if (value == 0 || value > UINT32_MAX / (uint64_t)PAL_FRAME_TICKS)
         return false;
     *out = value;
     return true;
@@ -148,18 +157,24 @@ typedef struct {
     uint64_t last_digest;
 } run_result;
 
-/* Advance one frame at a time to the bound and sample the published frame after
- * each frame. A publish whose frame number has not changed is the same frame,
- * so it is not counted twice. */
-static void run_bounded(gx4000 *machine, uint64_t bound, run_result *out)
+/* Advance in fixed frame chunks up to the bound and sample the published frame
+ * after each chunk. A publish whose frame number has not changed is the same
+ * frame, so it is not counted twice. */
+static void run_bounded(gx4000 *machine, uint64_t bound, uint64_t chunk,
+                        run_result *out)
 {
     memset(out, 0, sizeof(*out));
     out->first_black = -1;
     out->last_digest = 0;
+    uint64_t done = 0;
     uint64_t last_number = 0;
-    for (uint64_t done = 0; done < bound; ++done) {
-        if (!gx4000_advance(machine, PAL_FRAME_TICKS))
+    while (done < bound) {
+        uint64_t step = bound - done;
+        if (step > chunk)
+            step = chunk;
+        if (!gx4000_advance(machine, (uint32_t)(step * PAL_FRAME_TICKS)))
             break;
+        done += step;
 
         gx4000_frame frame;
         if (!gx4000_get_frame(machine, &frame))
@@ -173,7 +188,7 @@ static void run_bounded(gx4000 *machine, uint64_t bound, run_result *out)
         const int black = frame_is_black(&frame);
         if (out->frames == 1) {
             out->first_frame = frame.number;
-            out->first_tick = (done + 1) * PAL_FRAME_TICKS;
+            out->first_tick = done * PAL_FRAME_TICKS;
             out->first_black = black;
         }
         if (!black) {
@@ -193,6 +208,7 @@ static void run_bounded(gx4000 *machine, uint64_t bound, run_result *out)
     }
 }
 
+#ifdef GEEKS4K_BOOT_RINGS
 static void print_line(void *context, const char *line)
 {
     (void)context;
@@ -232,10 +248,12 @@ static void print_state(int index, const gx4000_diagnostic_state *state)
            (unsigned)state->asic_split_line,
            (unsigned)state->asic_split_address);
 }
+#endif
 
 int main(int argc, char **argv)
 {
     uint64_t bound = 0;
+    uint64_t chunk = 1;
     bool have_bound = false;
     int first = -1;
     for (int i = 1; i < argc; ++i) {
@@ -244,19 +262,18 @@ int main(int argc, char **argv)
             break;
         }
         if (strcmp(argv[i], "--bound-frames") == 0 && i + 1 < argc) {
-            if (!parse_bound(argv[++i], &bound))
+            if (!parse_frames(argv[++i], &bound))
                 usage();
             have_bound = true;
+        } else if (strcmp(argv[i], "--chunk-frames") == 0 && i + 1 < argc) {
+            if (!parse_frames(argv[++i], &chunk))
+                usage();
         } else {
             usage();
         }
     }
     if (!have_bound || first < 0 || first >= argc)
         usage();
-
-    printf("BOOT-LOCALIZE format=1 bound_frames=%" PRIu64
-           " input=none evidence=none\n",
-           bound);
 
     for (int i = first; i < argc; ++i) {
         const int index = i - first + 1;
@@ -273,12 +290,14 @@ int main(int argc, char **argv)
             free(bytes);
             return 2;
         }
+#ifdef GEEKS4K_BOOT_RINGS
         /* Enable before load so the load reset preserves the counter. */
         if (!gx4000_diagnostic_io_counter_enable(machine)) {
             gx4000_destroy(machine);
             free(bytes);
             return 2;
         }
+#endif
         const gx4000_status status = gx4000_load(machine, bytes, size);
         free(bytes);
 
@@ -286,7 +305,7 @@ int main(int argc, char **argv)
         memset(&result, 0, sizeof(result));
         result.first_black = -1;
         if (status == GX4000_OK)
-            run_bounded(machine, bound, &result);
+            run_bounded(machine, bound, chunk, &result);
 
         const char *stop;
         if (status != GX4000_OK)
@@ -319,19 +338,45 @@ int main(int argc, char **argv)
         else
             snprintf(first_nonblack, sizeof(first_nonblack), "none");
 
-        printf("BOOT-LOCALIZE index=%d load=%s frames=%" PRIu64
-               " distinct=%" PRIu64 " first_frame=%s first_tick=%s"
-               " first_black=%s nonblack_frames=%" PRIu64
-               " first_nonblack_frame=%s last_frame=%" PRIu64
-               " stop=%s evidence=none\n",
-               index, load_token(status), result.frames, result.distinct,
-               first_frame, first_tick, first_black, result.nonblack_frames,
-               first_nonblack, result.last_frame, stop);
+        char loop[32];
+#ifdef GEEKS4K_BOOT_RINGS
+        const unsigned period = gx4000_diagnostic_loop_period(machine);
+        if (period != 0)
+            snprintf(loop, sizeof(loop), "period-%u", period);
+        else
+            snprintf(loop, sizeof(loop), "none");
+        const char *rings = "ok";
+#else
+        snprintf(loop, sizeof(loop), "unavailable");
+        const char *rings = "unavailable";
+#endif
 
+        printf("BOOT-LOCALIZE index=%d bound_frames=%u format=1"
+               " chunk_frames=%u load=%s frames=%llu distinct=%llu"
+               " first_frame=%s first_tick=%s first_black=%s"
+               " nonblack_frames=%llu first_nonblack=%s last_frame=%llu"
+               " stop=%s loop=%s rings=%s evidence=none\n",
+               index, (unsigned)bound, (unsigned)chunk, load_token(status),
+               (unsigned long long)result.frames,
+               (unsigned long long)result.distinct, first_frame, first_tick,
+               first_black, (unsigned long long)result.nonblack_frames,
+               first_nonblack, (unsigned long long)result.last_frame, stop, loop,
+               rings);
+
+#ifdef GEEKS4K_BOOT_RINGS
         gx4000_diagnostic_io_counter_ring_report(machine, print_line, NULL);
         const gx4000_diagnostic_state state = gx4000_diagnostic_snapshot(machine);
         print_state(index, &state);
         gx4000_diagnostic_io_counter_report(machine, print_line, NULL);
+#else
+        gx4000_fetch fetches[GX4000_TRACE_LENGTH];
+        const size_t count = gx4000_diagnostic_fetches(machine, fetches);
+        for (size_t f = 0; f < count; ++f)
+            printf("BOOT-TRACE index=%d seq=%u address=%04X opcode=%02X"
+                   " tick=%" PRIu64 "\n",
+                   index, (unsigned)(f + 1), (unsigned)fetches[f].address,
+                   (unsigned)fetches[f].opcode, fetches[f].tick);
+#endif
 
         gx4000_destroy(machine);
     }
