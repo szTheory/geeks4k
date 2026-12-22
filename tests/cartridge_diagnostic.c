@@ -24,6 +24,8 @@ enum {
     UNMAPPED_RAM = 0x9007,
     REMAPPED_PALETTE = 0x9008,
     INTERRUPT_COUNT = 0x9009,
+    PPI_PORT_B_DONE = 0x9010,
+    PPI_PORT_B_PORT_C = 0x9011,
     CRTC_READBACK = 0x9200
 };
 
@@ -2082,6 +2084,78 @@ static void crtc_read_test(void)
     gx4000_destroy(machine);
 }
 
+/* PPI control 0x90 leaves the port-B direction bit clear (A input, C output).
+ * This is the QUAL-04 case: port B must still read the CRTC VSYNC level as an
+ * input, independent of the direction bit. It is not the C1 reproduction, whose
+ * recorded controls all have bit 1 set. The poll sits before map_asic and every
+ * gate-array ink write, so a stalled port-B read also leaves the ink table
+ * empty. */
+static fixture make_ppi_port_b_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t start[] = {
+        0xf3,                    /* DI */
+        0x01, 0x00, 0xdf,        /* LD BC,&DF00 */
+        0x3e, 0x81, 0xed, 0x79,  /* Map physical bank 1 at &C000 */
+        0x3a, 0x00, 0xc0,        /* LD A,(&C000) */
+        0x32, 0x00, 0x90,        /* LD (&9000),A */
+        0x3e, 0x85, 0xed, 0x79,  /* Map physical bank 5 */
+        0x3a, 0x00, 0xc0,
+        0x32, 0x01, 0x90,
+        0x3e, 0x80,
+        0x32, 0x00, 0xc0         /* Write through upper ROM to video RAM */
+    };
+    append(&code, start, sizeof(start));
+    crtc_write(&code, 0, 63);    /* 64 characters per line */
+    crtc_write(&code, 4, 38);    /* 39 character rows per frame */
+    crtc_write(&code, 9, 7);     /* 8 scanlines per character row */
+    crtc_write(&code, 12, 0x30); /* Video at &C000 */
+    crtc_write(&code, 1, 40);    /* 640 mode-2 visible dots */
+    crtc_write(&code, 6, 25);    /* 200 displayed scanlines */
+    crtc_write(&code, 2, 46);    /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);  /* Sync widths */
+    crtc_write(&code, 7, 30);    /* VSYNC begins at line 240 */
+    out_byte(&code, 0xf7, 0x90); /* A input, port-B direction bit clear, C output */
+    wait_vsync_edges(&code, 1);  /* Poll port B bit 0 before any ASIC or ink write */
+    map_asic(&code);             /* Unlock and map the ASIC */
+    out_byte(&code, 0x7f, 0x82); /* Mode 2, both ROM windows enabled */
+    out_byte(&code, 0x7f, 0);    /* Pen 0 */
+    out_byte(&code, 0x7f, 0x54); /* Black */
+    out_byte(&code, 0x7f, 1);    /* Pen 1 */
+    out_byte(&code, 0x7f, 0x4c); /* Bright red */
+    out_byte(&code, 0xf6, 0x5a); /* Port C stays an output */
+    read_port(&code, 0xf6, PPI_PORT_B_PORT_C);
+    store_byte(&code, PPI_PORT_B_DONE, 0x5a);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0xb5);
+}
+
+static void ppi_port_b_test(void)
+{
+    static const uint8_t red_black[] = {255, 0, 0, 0, 0, 0};
+    const fixture image = make_ppi_port_b_cartridge();
+    gx4000 *machine = boot(&image);
+    uint32_t elapsed = 0;
+    while (gx4000_diagnostic_ram(machine, PPI_PORT_B_DONE) != 0x5a) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    const gx4000_diagnostic_state snapshot = gx4000_diagnostic_snapshot(machine);
+    CHECK(snapshot.ink[1] == 0x0f0);
+    CHECK(snapshot.asic_unlocked);
+    CHECK(gx4000_diagnostic_ram(machine, PPI_PORT_B_PORT_C) == 0x5a);
+    gx4000_frame frame;
+    first_frame(machine, &frame);
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, red_black, sizeof(red_black)) == 0);
+    printf("ppi port B: done at tick %llu, ink[1]=%03x, port C readback %02x\n",
+           (unsigned long long)gx4000_diagnostic_ticks(machine),
+           (unsigned)snapshot.ink[1],
+           (unsigned)gx4000_diagnostic_ram(machine, PPI_PORT_B_PORT_C));
+    gx4000_destroy(machine);
+}
+
 static void legacy_irq_test(void)
 {
     const fixture image = make_asic_cartridge(0, false);
@@ -2637,6 +2711,8 @@ int main(int argc, char **argv)
         legacy_irq_test();
     else if (strcmp(argv[1], "crtc-read") == 0)
         crtc_read_test();
+    else if (strcmp(argv[1], "ppi-port-b") == 0)
+        ppi_port_b_test();
     else if (strcmp(argv[1], "rom-select") == 0)
         rom_select_native_test(NULL);
     else if (strcmp(argv[1], "spectrum") == 0)
