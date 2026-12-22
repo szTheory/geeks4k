@@ -511,6 +511,16 @@ for f in "$guide" "$notes"; do
         fail "$f carries the retired audibility wording"
     fi
 done
+# The retired R12 wording presented a non-gap as a gap. The video path masks
+# page bits 7-6 into a 14-bit display start; the unmodelled case is the 32K
+# managed-size carry, so refuse the old sentence wherever it returns.
+retired_r12='R12 page bits[^.]*(are |is |was |were )?not (modelled|modeled)'
+for f in README.md "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    if norm "$f" | grep -Eiq -- "$retired_r12"; then
+        fail "$f presents R12 page bits as a gap"
+    fi
+done
 
 # --- Section: hosted checks --------------------------------------------------
 # Both Linux jobs that run tools/check.sh install xmllint first; the macOS job

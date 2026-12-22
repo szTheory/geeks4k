@@ -55,8 +55,13 @@ and sync loss, and half-character HSYNC shifts are not modelled.
 The type-3 CRTC read map on BExx/BFxx, the eight-bit R12 width and the
 rising-edge-only VSYNC resynchronisation are reference-derived from ACCC 1.11
 and the emulator sources named in the test comments; none was measured on
-GX4000 hardware. Dynamic Status 1/2 bits, R12 page bits in the video path, the
-Plus floating-bus default and an IN side effect on BCxx/BDxx are not modelled.
+GX4000 hardware. Dynamic Status 1/2 bits, the Plus floating-bus default and an
+IN side effect on BCxx/BDxx are not modelled. R12 reads back all eight bits,
+and the video path takes its low six bits into a 14-bit display start,
+`((crtc->reg[12] & 63) << 8) | crtc->reg[13]`, so page bits 7-6 are masked
+rather than missing. The unmodelled case is the 32K managed-size carry, where
+an R12 screen-size setting of 32K would cross into the second 16K block;
+`crtc.start` stays a 14-bit value pinned at `0x3fff`.
 The I/O/ASIC counter is a source-checkout diagnostic: it reports what the
 authored cartridges exercise and cannot rank retail dependence by itself.
 

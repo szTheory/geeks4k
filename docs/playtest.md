@@ -1,14 +1,14 @@
 # geeks4k experimental playtest
 
-This bundle is geeks4k version 0.15.0, an experimental libretro core. With the
+This bundle is geeks4k version 0.16.0, an experimental libretro core. With the
 core and a cartridge loaded, the bottom left of RetroArch's menu should show
-`geeks4k (0.15.0)` after RetroArch's own version. The bundle includes a core
+`geeks4k (0.16.0)` after RetroArch's own version. The bundle includes a core
 info file, and with it installed RetroArch names the core
 `Amstrad - GX4000 (geeks4k)`. It needs Linux x86_64 with GLIBC 2.14 or newer.
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
-interrupt cartridge in RetroArch Flatpak on a Steam Deck. Deck QA ran these 0.15.0 files on a Steam Deck on 2026-12-21: four titles
+interrupt cartridge in RetroArch Flatpak on a Steam Deck. Deck QA ran these 0.16.0 files on a Steam Deck on 2026-12-21: four titles
 showed a single uniform picture, two others played, and live pacing on this
 build is not yet measured. The release check runs the bundled cartridges in the project's
 headless libretro frontend, which shows nothing about speed, sound output or
@@ -330,8 +330,13 @@ The 0.15.0 files in this bundle also read the type-3 CRTC mux on BExx/BFxx and
 resynchronise the raster interrupt divider only on a VSYNC rising edge. Both
 are reference-derived from ACCC 1.11 and emulator sources and were not measured
 on hardware. 0.15.0 contains the CRTC/VSYNC changes and save states.
-Dynamic CRTC Status 1/2 bits, R12 page bits in the video path, the Plus
-floating-bus default and an IN side effect on BCxx/BDxx are not modelled. The
+Dynamic CRTC Status 1/2 bits, the Plus floating-bus default and an IN side
+effect on BCxx/BDxx are not modelled. R12 reads back all eight bits, and the
+video path takes its low six bits into a 14-bit display start,
+`((crtc->reg[12] & 63) << 8) | crtc->reg[13]`, so page bits 7-6 are masked
+rather than missing. The unmodelled case is the 32K managed-size carry, where
+an R12 screen-size setting of 32K would cross into the second 16K block; the
+display start stays 14-bit and is pinned at `0x3fff`. The
 I/O/ASIC counter is compiled into the core but stays disabled unless a
 diagnostic enables it; this bundle does not enable it.
 

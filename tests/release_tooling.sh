@@ -277,6 +277,9 @@ expect_reject 'guide reintroduces barely audible' \
 expect_reject 'notes reintroduce quieter and cleaner' \
     'docs/release-notes.md carries the retired audibility wording' \
     'printf "%s\n" "The output is quieter and cleaner." >>docs/release-notes.md'
+expect_reject 'README reintroduces the R12 page-bits gap' \
+    'README.md presents R12 page bits as a gap' \
+    'printf "%s\n" "R12 page bits in the video path are not modelled." >>README.md'
 
 # ---- core info file ----
 
