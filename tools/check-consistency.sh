@@ -465,10 +465,14 @@ section() {
 }
 
 # What this release adds: a name is added for each change of a release, and
-# older names stay while their statements stay true.
+# older names stay while their statements stay true. The guide's v0.14.0-era
+# picture and sound names moved out of its change list, so each pin follows the
+# fact into the section that still carries it.
 for name in 768x272 177:136 'high tones are quieter'; do
-    section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
-        fail "$guide change list lacks: $name"
+    section "$guide" 'Limits' | grep -qF -- "$name" ||
+        fail "$guide limits lack: $name"
+done
+for name in 768x272 177:136 'high tones are quieter'; do
     section "$notes" 'What changed since 0.11.0' | grep -qF -- "$name" ||
         fail "$notes change list lacks: $name"
 done

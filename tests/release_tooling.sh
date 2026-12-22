@@ -167,7 +167,11 @@ for f in docs/playtest.md docs/release-notes.md; do
         'high tones are quieter' 'never been listened to' 'not a GX4000 recording'; do
         # Join wrapped lines first, so the phrase is removed wherever it breaks.
         case $phrase in
-            768x272|177:136|'high tones are quieter') want="$f change list lacks: $phrase" ;;
+            768x272|177:136|'high tones are quieter')
+                case $f in
+                    docs/playtest.md) want="$f limits lack: $phrase" ;;
+                    *) want="$f change list lacks: $phrase" ;;
+                esac ;;
             *) want="$f lacks the phrase: $phrase" ;;
         esac
         expect_reject "$f loses $phrase" "$want" \

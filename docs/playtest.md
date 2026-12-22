@@ -275,28 +275,17 @@ exact build.
 
 ## Changes since the previous playtest bundle
 
-0.15.0 contains the CRTC/VSYNC changes and save states.
+The previous bundle is 0.15.0, so this list covers only the 0.15.0 to 0.16.0
+changes.
 
-- The picture is now a fixed 768x272 canvas with border, at aspect 177:136.
-- The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
-- A screen blanked after the first picture now shows border colour.
-- Native frames are now 768x272 with a stride of 2304.
-- A started VSYNC pulse is now counted to its width, so programs that read
-  VSYNC or use the raster interrupt can behave differently.
-- The type-3 CRTC read mux on BExx/BFxx is now modelled, so programs that read
-  those ports can behave differently.
-- Save states are now available for manual save and load. The state is a fixed
-  1,323,676 bytes with format version 1.
-- Each 48 kHz sound sample is now the average of the AY output over its
-  interval, so high tones are quieter: in the measured highest tone, power
-  above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total
-  power. Low tones and constant levels keep their amplitude.
-- Legacy gate-array half-intensity colours now use the Plus/GX4000 level, so
-  half-bright colours are darker. Full-bright and black are unchanged.
-
-The legacy palette has three levels per channel: off, half and full. The half
-level is the Plus/GX4000 value 6 of 15, from CPCEC's ASIC palette table; no
-GX4000 hardware was measured.
+- The ASIC unlock now re-synchronises on a zero write, so programs that write
+  the standard unlock key after a CRTC register select can unlock the ASIC and
+  show a picture.
+- PPI port B register 1 is now read as the CRTC VSYNC input even with the
+  control direction bit set, so programs that poll port B can read the VSYNC
+  level.
+- Save states now validate the three PSG counters relationally, and a one-tick
+  sweep saves, checks and reloads a state across a full PSG interval.
 
 ## Limits
 
@@ -311,18 +300,29 @@ GX4000 hardware was measured.
   has not been measured, integer scaling falls from 4x to 2x, since 3x needs
   816 lines.
 - Native consumers of `gx4000_frame` now read width 768, height 272 and stride
-  2304. The functions are unchanged.
+  of 2304. The functions are unchanged.
 - After the first picture, a screen blanked with R1 or R6 zero shows border
   colour instead of holding the last picture.
 - A picture can take a few frames to settle after a sync change.
 - Sound: each 48 kHz sample is the average of the AY output over its interval,
-  taken at the 4 MHz machine tick rate. The reference is an ideal box average,
-  not a GX4000 recording. Audio has never been listened to, so how the quieter
-  high tones sound is not known. The level table is unchanged.
+  taken at the 4 MHz machine tick rate, so high tones are quieter: in the
+  measured highest tone, power above 12 kHz fell from 87.5 percent to 3.2
+  percent of full-scale total power, and low tones and constant levels keep
+  their amplitude. The reference is an ideal box average, not a GX4000
+  recording. Audio has never been listened to, so how the quieter high tones
+  sound is not known. The level table is unchanged.
+
+Legacy gate-array half-intensity colours use the Plus/GX4000 level, so
+half-bright colours are darker; full-bright and black are unchanged. The legacy
+palette has three levels per channel: off, half and full. The half level is the
+Plus/GX4000 value 6 of 15, from CPCEC's ASIC palette table; no GX4000 hardware
+was measured.
 
 Picture placement follows documents and emulator source, and placement was not
 measured on hardware. Not modelled: R8 display skew, blanking, interlace,
 monitor roll and sync loss, and half-character HSYNC shifts.
+A started VSYNC pulse is now counted to its width, so programs that read VSYNC
+or use the raster interrupt can behave differently.
 VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
 hardware.
 
