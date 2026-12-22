@@ -153,7 +153,7 @@ want 'CMake state source' "$(ere_count "$f" 'src/state.c')" 1
 want 'CMake state diagnostic target' "$(ere_count "$f" 'add_executable\(state_diagnostic')" 1
 for name in gx4000_state_round_trip gx4000_state_fresh gx4000_state_hostile \
     gx4000_state_mid_frame gx4000_state_omit gx4000_state_size_pin \
-    gx4000_libretro_state; do
+    gx4000_state_tick_sweep gx4000_libretro_state; do
     want "CMake $name" "$(ere_count "$f" "$name")" 1
 done
 want 'src/libretro.c serialize size' \

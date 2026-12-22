@@ -1241,6 +1241,38 @@ static void emit_state(const char *path)
     emit(&image, path);
 }
 
+/* QUAL-02: every state the core produces at a tick boundary reloads. A full PSG
+ * interval is at most ceil(GX4000_TICK_RATE / GX4000_AUDIO_RATE) = 84 ticks, so
+ * the initial boundary plus 84 one-tick advances covers tick 0 through tick 84
+ * inclusive (85 boundaries), both ends included. Each boundary is saved, its
+ * envelope checked, then reloaded before the next tick. */
+static void tick_sweep(void)
+{
+    const fixture image = state_fixture();
+    gx4000 *machine = boot(&image);
+    CHECK(gx4000_advance(machine, PAL_FRAME_TICKS));
+
+    uint8_t *state = malloc(GX4000_STATE_SIZE);
+    CHECK(state != NULL);
+    CHECK(gx4000_save_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
+    expect_envelope(state);
+    CHECK(gx4000_load_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
+
+    unsigned boundaries = 1;
+    for (unsigned tick = 1; tick <= 84; ++tick) {
+        CHECK(gx4000_advance(machine, 1));
+        CHECK(gx4000_save_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
+        expect_envelope(state);
+        CHECK(gx4000_load_state(machine, state, GX4000_STATE_SIZE) == GX4000_OK);
+        ++boundaries;
+    }
+
+    printf("TICK-SWEEP boundaries=%u last_tick=%llu\n", boundaries,
+           (unsigned long long)machine->hw.ticks);
+    free(state);
+    gx4000_destroy(machine);
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "emit-state") == 0)
@@ -1257,6 +1289,8 @@ int main(int argc, char **argv)
         omit();
     else if (argc == 2 && strcmp(argv[1], "mid-frame") == 0)
         mid_frame();
+    else if (argc == 2 && strcmp(argv[1], "tick-sweep") == 0)
+        tick_sweep();
     else
         CHECK(false);
     return EXIT_SUCCESS;
