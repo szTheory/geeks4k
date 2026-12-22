@@ -225,6 +225,12 @@ expect_reject 'notes heading names the wrong baseline' \
 expect_reject 'notes lose the C2 support boundary' \
     'docs/release-notes.md omits the C2 support boundary: reset stack' \
     "awk '/^#/ { print \"\"; print; next } /^\$/ { print \"\"; print; next } { sub(/^ +/, \"\"); printf \"%s \", \$0 } END { print \"\" }' docs/release-notes.md >docs/release-notes.md.joined && mv docs/release-notes.md.joined docs/release-notes.md && edit docs/release-notes.md 's/reset stack/reset state/'"
+# The guide change list keeps the 0.15.0 to 0.16.0 scope. A re-added v0.14.0
+# bullet is refused by name, scoped to that section, so the same fact can still
+# live in ## Limits.
+expect_reject 'guide change list repeats a v0.14.0 bullet' \
+    'docs/playtest.md change list repeats a v0.14.0 bullet: fixed 768x272 canvas with border' \
+    'awk "/^## Changes since the previous playtest bundle\$/ { print; print \"- The picture is now a fixed 768x272 canvas with border, at aspect 177:136.\"; next } { print }" docs/playtest.md >docs/playtest.md.new && mv docs/playtest.md.new docs/playtest.md'
 expect_reject 'guide affirms interrupt measurement' 'docs/playtest.md does not say the DMA interrupt behaviour is unmeasured' 'edit docs/playtest.md "s/None of this DMA interrupt/All of this DMA interrupt/"'
 expect_reject 'README affirms interrupt measurement' 'README.md does not say: None of this DMA interrupt' 'edit README.md "s/None of this$/All of this/"'
 expect_reject 'README affirms soft scroll measurement' 'README.md does not say: None of this was measured' 'edit README.md "s/None of this was measured/All of this was measured/"'
@@ -250,6 +256,19 @@ expect_reject 'notes claim 0.15.0 includes the counter' '0.15.0 release claim: R
 # tightening could start refusing accurate prose and no case would notice.
 expect_ok 'a true negated 0.14.0 sentence is accepted' 'printf "%s\n" "0.14.0 contains no save states." >>README.md'
 expect_ok 'a true 0.15.0 sentence with a negated counter is accepted' 'printf "%s\n" "0.15.0 contains the CRTC/VSYNC changes and save states but not the I/O counter." >>docs/release-notes.md'
+# The 2026-12-21 Deck QA run is a RetroArch run of 0.15.0 bytes, so a sentence
+# that denies any such run is refused. Both orders of the version and the run
+# are proven, and a true sentence naming the earlier archive must still pass.
+expect_reject 'notes deny a RetroArch run of 0.15.0 bytes' \
+    'docs/release-notes.md denies a RetroArch run of 0.15.0 bytes' \
+    'printf "%s\n" "No RetroArch run of any 0.15.0 bytes is claimed." >>docs/release-notes.md'
+expect_reject 'README denies a 0.15.0 RetroArch run in version-first order' \
+    'README.md denies a RetroArch run of 0.15.0 bytes' \
+    'printf "%s\n" "No 0.15.0 RetroArch run exists." >>README.md'
+expect_ok 'a true Deck sentence naming the earlier archive is accepted' \
+    'printf "%s\n" "Deck QA ran an earlier 0.15.0 archive in RetroArch on 2026-12-21." >>docs/playtest.md'
+expect_ok 'a true negated 0.15.0 sentence is accepted' \
+    'printf "%s\n" "0.15.0 contains no ASIC counter." >>docs/release-notes.md'
 # The guide states the rising-edge rule with its own subject; pin that clause
 # too, so flipping it is refused and not only the notes'.
 expect_reject 'guide loses the VSYNC rising-edge clause' \
