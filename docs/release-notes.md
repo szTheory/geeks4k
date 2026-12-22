@@ -58,6 +58,12 @@ Picture placement follows documents and emulator source, and placement was not
 measured on hardware. Not modelled: R8 display skew, blanking, interlace,
 monitor roll and sync loss, and half-character HSYNC shifts.
 
+R12 reads back all eight bits, and the video path takes its low six bits into
+a 14-bit display start, `((crtc->reg[12] & 63) << 8) | crtc->reg[13]`, so page
+bits 7-6 are masked rather than missing. The unmodelled case is the 32K managed-size
+carry, where an R12 screen-size setting of 32K would cross into the second 16K
+block; the display start stays 14-bit and is pinned at `0x3fff`.
+
 VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
 hardware.
 

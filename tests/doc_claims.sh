@@ -27,6 +27,7 @@ border on a blanked screen|blanked with R1 or R6 zero shows border colour
 basis of placement|Picture placement follows documents and emulator source
 unmeasured placement|placement was not measured on hardware
 known gaps|R8 display skew, blanking
+R12 video path limit|32K managed-size
 EOF
 done
 exit "$status"
