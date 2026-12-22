@@ -251,7 +251,10 @@ static uint8_t ppi_read(const gx4000_hardware *hw, unsigned reg)
     if (reg == 2)
         return ppi->c;
     if (reg == 1)
-        return (ppi->control & 2) != 0 ? (hw->crtc.vsync ? 0xff : 0xfe) : 0xff;
+        /* GX4000 port B is an input; bit 0 is the CRTC VSYNC level. The PPI
+         * control direction bit does not gate it, so a title that clears it
+         * still sees the retrace. */
+        return hw->crtc.vsync ? 0xff : 0xfe;
     if (reg == 0) {
         if ((ppi->control & 0x10) == 0)
             return ppi->a;
