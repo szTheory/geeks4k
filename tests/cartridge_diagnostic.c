@@ -2146,10 +2146,20 @@ static void ppi_port_b_test(void)
     CHECK(snapshot.ink[1] == 0x0f0);
     CHECK(snapshot.asic_unlocked);
     CHECK(gx4000_diagnostic_ram(machine, PPI_PORT_B_PORT_C) == 0x5a);
+    /* The guest passes the poll after the first frame's VSYNC retrace, so a
+     * frame is already published here; first_frame's no-frame precondition
+     * cannot hold. Wait for the next published frame, which shows the ink
+     * written after that retrace. */
     gx4000_frame frame;
-    first_frame(machine, &frame);
+    while (!gx4000_get_frame(machine, &frame) || frame.number < 2) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    CHECK(frame.width == 768 && frame.height == 272 && frame.stride == 2304);
     CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, red_black, sizeof(red_black)) == 0);
-    printf("ppi port B: done at tick %llu, ink[1]=%03x, port C readback %02x\n",
+    printf("ppi port B: frame %llu at tick %llu, ink[1]=%03x, port C readback %02x\n",
+           (unsigned long long)frame.number,
            (unsigned long long)gx4000_diagnostic_ticks(machine),
            (unsigned)snapshot.ink[1],
            (unsigned)gx4000_diagnostic_ram(machine, PPI_PORT_B_PORT_C));
