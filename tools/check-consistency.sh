@@ -130,6 +130,40 @@ want 'CMake GEEKS4K_VERSION= lines' "$(ere_count "$f" 'GEEKS4K_VERSION=')" 2
 want 'CMake VERSION read' "$(exact_count "$f" 'file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION" GEEKS4K_VERSION LIMIT_COUNT 1)')" 1
 want 'CMake file(STRINGS) lines' "$(ere_count "$f" 'file\(STRINGS.*GEEKS4K_VERSION')" 1
 want 'CMake other assignments' "$(ere_count "$f" '^[[:space:]]*(set|string|list|unset)\(.*GEEKS4K_VERSION')" 0
+want 'CMake crtc-read registration' "$(ere_count "$f" 'crtc-read')" 1
+want 'CMake ppi-port-b registration' "$(ere_count "$f" 'gx4000_ppi_port_b COMMAND cartridge_diagnostic ppi-port-b')" 1
+want 'CMake c1-fix registration' "$(ere_count "$f" 'gx4000_c1_fix COMMAND cartridge_diagnostic c1-fix')" 1
+want 'CMake vsync-edge case' "$(ere_count "$f" 'vsync-edge')" 1
+want 'CMake io-counter target' "$(ere_count "$f" 'add_executable\(io_counter_diagnostic')" 1
+want 'CMake io-counter self-check' "$(ere_count "$f" 'gx4000_io_counter COMMAND io_counter_diagnostic self-check')" 1
+want 'CMake io-counter equivalence' "$(ere_count "$f" 'gx4000_io_counter_equivalence COMMAND io_counter_diagnostic equivalence')" 1
+want 'CMake io-counter boundaries' "$(ere_count "$f" 'gx4000_io_counter_boundaries COMMAND io_counter_diagnostic boundaries')" 1
+want 'CMake io-counter machine source' "$(ere_count "$f" 'src/io_counter.c')" 1
+
+# --- Section: state save contract -------------------------------------------
+# The size, format version and magic are the release-facing compatibility
+# contract. Pin the value, not only the name, so a table edit that changes the
+# total cannot pass; the tests prove the serializer and the pins agree.
+want 'gx4000.h state size' \
+    "$(exact_count include/geeks4k/gx4000.h 'GX4000_STATE_SIZE = 1323676')" 1
+want 'src/state.c format version' \
+    "$(exact_count src/state.c 'STATE_FORMAT_VERSION = 1,')" 1
+want 'src/state.c magic' "$(ere_count src/state.c 'GX4KSTAT')" 1
+want 'CMake state source' "$(ere_count "$f" 'src/state.c')" 1
+want 'CMake state diagnostic target' "$(ere_count "$f" 'add_executable\(state_diagnostic')" 1
+for name in gx4000_state_round_trip gx4000_state_fresh gx4000_state_hostile \
+    gx4000_state_mid_frame gx4000_state_omit gx4000_state_size_pin \
+    gx4000_state_tick_sweep gx4000_libretro_state; do
+    want "CMake $name" "$(ere_count "$f" "$name")" 1
+done
+want 'src/libretro.c serialize size' \
+    "$(exact_count src/libretro.c 'return GX4000_STATE_SIZE;')" 1
+want 'src/libretro.c serialization quirks' \
+    "$(ere_count src/libretro.c 'SET_SERIALIZATION_QUIRKS')" 0
+# Secondary check only: the tick-0 late-retrace test is the behavioral proof
+# that a successful restore clears the presentation cache.
+want 'src/libretro.c xrgb clear' \
+    "$(exact_count src/libretro.c 'memset(xrgb, 0, sizeof(xrgb));')" 3
 
 # --- Section: core info file -------------------------------------------------
 # The info file repeats what the core reports, so both sides are pinned.
@@ -139,6 +173,8 @@ for line in 'display_name = "Amstrad - GX4000 (geeks4k)"' \
     want "$info line: $line" "$(exact_count $info "$line")" 1
 done
 want "$info display_name lines" "$(ere_count $info '^[[:space:]]*display_name')" 1
+want "$info savestate" "$(exact_count $info 'savestate = "true"')" 1
+want "$info savestate_features" "$(exact_count $info 'savestate_features = "basic"')" 1
 for line in '.library_name = "geeks4k",' '.valid_extensions = "cpr",'; do
     want "src/libretro.c line: $line" "$(exact_count src/libretro.c "$line")" 1
 done
@@ -209,6 +245,19 @@ else
             [ "$name" != libretro-timing.cpr ] || fail "$list must not name the timing cartridge"
         done
     fi
+fi
+
+# --- Section: counter wrapper -------------------------------------------------
+# The wrapper sources the one authored list and must not hard-code a cartridge
+# path, so cartridges.list stays the single source of the bundle.
+wrapper=tools/run-io-counter.sh
+if [ ! -f "$wrapper" ]; then
+    fail "$wrapper is missing"
+else
+    want 'run-io-counter sources the list' \
+        "$(grep -v '^[[:space:]]*#' "$wrapper" 2>/dev/null | grep -Fc -- 'cartridges.list' || true)" 1
+    want 'run-io-counter hard-codes a cartridge name in a path' \
+        "$(grep -v '^[[:space:]]*#' "$wrapper" 2>/dev/null | grep -c '/libretro-' || true)" 0
 fi
 
 # --- Section: guide cartridge bullets ----------------------------------------
@@ -301,7 +350,7 @@ if [ -f "$guide" ]; then
     fi
 fi
 
-phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|have not been run on a Steam Deck|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|never been listened to|not a GX4000 recording'
+phrases='two-channel spacing|pause count of 1 with a nonzero prescaler|ROM select 7|live pacing on this build is not yet measured|loaded and unloaded two of its authored cartridges|DMA interrupt behaviour was measured|ASIC relock|soft scroll behaviour was measured|Write timing is an inference|low three raster bits|specification says they hold random data|unresolved between emulators|placement was not measured on hardware|A started VSYNC pulse is now counted to its width|VSYNC length follows documented CRTC 3/4 behaviour and was not measured on hardware|quieter high tones remain unlistened|not a GX4000 recording'
 stale='not part of the playtest bundle'
 if [ ! -f "$notes" ]; then
     fail "$notes is missing"
@@ -317,6 +366,15 @@ for phrase in $phrases; do
     IFS='|'
 done
 IFS=$oldifs
+# The corrected notes sentence pins the rising-edge rule. The guide states the
+# same rule with a different subject, so this stays out of the shared list.
+norm "$notes" | grep -qF -- 'resynchronises only on a VSYNC rising edge' ||
+    fail "$notes lacks the phrase: resynchronises only on a VSYNC rising edge"
+# The guide states the same rule with a different subject. Pin it separately so
+# an edit that flips or drops the guide's clause is refused, not only the
+# notes'.
+norm "$guide" | grep -qF -- 'resynchronise the raster interrupt divider only on a VSYNC rising edge' ||
+    fail "$guide lacks the phrase: resynchronise the raster interrupt divider only on a VSYNC rising edge"
 # The phrase above would still match with the negation deleted.
 for f in "$guide" "$notes"; do
     [ -f "$f" ] || continue
@@ -332,21 +390,75 @@ for sentence in 'None of this DMA interrupt behaviour was measured' 'None of thi
     'placement was not measured on hardware'; do
     norm README.md | grep -qF -- "$sentence" || fail "README.md does not say: $sentence"
 done
+# The reference-derived limits are additive to the unmeasured sentences above.
+# README and the guide each carry their own phrase, so neither can silently
+# lose it; the shared guide-and-notes `phrases` list above stays untouched.
+norm README.md | grep -qF -- 'reference-derived' ||
+    fail 'README.md does not say: reference-derived'
+norm "$guide" | grep -qF -- 'reference-derived' ||
+    fail 'docs/playtest.md does not say: reference-derived'
+# The negation is the substance the phase added. Pin each document's phrase so
+# an edit that flips it to "measured" is refused, not only one that drops the
+# word reference-derived.
+norm README.md | grep -qF -- 'none was measured on GX4000 hardware' ||
+    fail 'README.md does not say: none was measured on GX4000 hardware'
+norm "$guide" | grep -qF -- 'were not measured on hardware' ||
+    fail 'docs/playtest.md does not say: were not measured on hardware'
+# The 0.14.0 files predate these source changes, so refuse a sentence that
+# claims 0.14.0 contains them. The 0.15.0 files carry the CRTC/VSYNC work and
+# save states but not the I/O/ASIC counter, so refuse a 0.15.0 counter claim
+# too.
+#
+# Sentence scope is load-bearing: norm() joins a document into one line, so a
+# bare grep lets one negated sentence excuse a false claim elsewhere. Each
+# candidate sentence is tested on its own.
+#
+# A true sentence that negates the object must pass — "0.14.0 contains no save
+# states", "0.15.0 contains the changes but not the I/O counter". The negation
+# is therefore matched inside the same sentence, word-bounded so "no" inside
+# "north" or "cannot" does not silence a real claim.
+#
+# The verb and noun forms are the ones prose actually uses: contain/contains,
+# include/includes, and save state / save-state / savestate. A bare "changes"
+# is deliberately absent — "0.14.0 contains bug fixes and other changes" is
+# true and must not be refused; only the release's own change names count.
+claim_014='0\.14\.0[^.]*(contains?|includes?)[^.]*((the|these|those) changes?|either change|phase 3[45]|crtc|vsync|counter|i/o|save[ -]?states?|savestates?)'
+claim_015='0\.15\.0[^.]*(contains?|includes?)[^.]*(counter|i/o|asic counter)'
+claim_neg='(^|[^a-z])(no|not|none|never|without)([^a-z]|$)'
+# Print every sentence that makes an affirmative claim.
+claim_sentences() {
+    norm "$1" | awk -v claim="$2" -v neg="$3" '
+        {
+            n = split(tolower($0), parts, /\. /)
+            for (i = 1; i <= n; i++)
+                if (parts[i] ~ claim && parts[i] !~ neg) print parts[i]
+        }'
+}
+for f in README.md "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    [ -z "$(claim_sentences "$f" "$claim_014" "$claim_neg")" ] ||
+        fail '0.14.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.14.0 contains the changes'
+    [ -z "$(claim_sentences "$f" "$claim_015" "$claim_neg")" ] ||
+        fail '0.15.0 release claim: README.md, docs/playtest.md or docs/release-notes.md claims 0.15.0 contains the counter'
+done
 if [ -f "$notes" ] && [ -n "$version" ]; then
     version_statement "$notes" "This is geeks4k version $version_token_re\." \
         "This is geeks4k version $version." \
         "$notes has no statement: This is geeks4k version $version." \
         "$notes version statement disagrees with VERSION ($version)"
 fi
-# The per-release Deck sentence names the files being handed over, so a stale
-# or suffixed version there is a missed bump even though it is prose.
+# The per-release Deck sentence names the archive actually tested, not the
+# bytes being handed over: the 2026-12-21 run used an earlier 0.15.0 archive
+# whose core and bundled documentation both differ from these files. Pin the
+# archive token and refuse a sentence that moves that run onto this version.
 if [ -n "$version" ]; then
     for f in "$guide" "$notes"; do
         [ -f "$f" ] || continue
-        version_statement "$f" "These $version_token_re files have not been run on a Steam Deck" \
-            "These $version files have not been run on a Steam Deck" \
-            "$f has no statement: These $version files have not been run on a Steam Deck" \
-            "$f Deck statement disagrees with VERSION ($version)"
+        norm "$f" | grep -qF -- 'Deck QA ran an earlier 0.15.0 archive' ||
+            fail "$f has no statement: Deck QA ran an earlier 0.15.0 archive"
+        if norm "$f" | grep -Eq -- "Deck QA ran [^.]*$version[^.]*(files|bytes)"; then
+            fail "$f Deck statement names the wrong archive: Deck QA ran $version files"
+        fi
     done
 fi
 # section FILE HEADING: the text under that heading, up to the next one.
@@ -356,13 +468,48 @@ section() {
 }
 
 # What this release adds: a name is added for each change of a release, and
-# older names stay while their statements stay true.
+# older names stay while their statements stay true. The guide's v0.14.0-era
+# picture and sound names moved out of its change list, so each pin follows the
+# fact into the section that still carries it.
 for name in 768x272 177:136 'high tones are quieter'; do
-    section "$guide" 'Changes since the previous playtest bundle' | grep -qF -- "$name" ||
-        fail "$guide change list lacks: $name"
-    section "$notes" 'What changed since the previous prerelease' | grep -qF -- "$name" ||
-        fail "$notes change list lacks: $name"
+    section "$guide" 'Limits' | grep -qF -- "$name" ||
+        fail "$guide limits lack: $name"
 done
+for name in 768x272 177:136; do
+    section "$notes" 'The picture' | grep -qF -- "$name" ||
+        fail "$notes picture lacks: $name"
+done
+section "$notes" 'Sound' | grep -qF -- 'High tones are quieter' ||
+    fail "$notes sound lacks: High tones are quieter"
+# The notes' v0.14.0-era facts and the VSYNC rules moved out of its change list
+# into the sections that still state them, so each pin follows its fact.
+for name in 'stride of 2304' 'A started VSYNC pulse is now counted to its width' \
+    'resynchronises only on a VSYNC rising edge' 'Plus/GX4000 level' \
+    'half-bright colours are darker' 'value 6 of 15' \
+    'no GX4000 hardware was measured'; do
+    section "$notes" 'The picture' | grep -qF -- "$name" ||
+        fail "$notes picture lacks: $name"
+done
+# The guide's change list names only the 0.15.0 to 0.16.0 changes. The seven
+# v0.14.0-era bullets must not return there; the same facts legitimately live
+# in ## Limits, so the check is scoped to the change-list section rather than
+# the whole document.
+for name in 'fixed 768x272 canvas with border' \
+    'HSYNC and VSYNC now place the picture' \
+    'blanked after the first picture now shows border colour' \
+    'Native frames are now 768x272' \
+    'A started VSYNC pulse is now counted to its width' \
+    'average of the AY output over its interval' \
+    'half-bright colours are darker'; do
+    if section "$guide" 'Changes since the previous playtest bundle' |
+        grep -Fq -- "$name"; then
+        fail "$guide change list repeats a v0.14.0 bullet: $name"
+    fi
+done
+grep -Fxq '## What changed since 0.15.0' "$notes" ||
+    fail "$notes heading is not: ## What changed since 0.15.0"
+norm "$notes" | grep -qF 'reset stack' ||
+    fail "$notes omits the C2 support boundary: reset stack"
 
 # Wordings that would claim more than the recorded evidence. The negated
 # sentences the documents carry do not match them.
@@ -374,6 +521,24 @@ overclaim="$overclaim|pacing (is|was|has been) (verified|confirmed|measured)"
 for f in "$guide" "$notes" README.md; do
     if [ -f "$f" ] && norm "$f" | grep -Eiq -- "$overclaim"; then
         fail "$f claims more than was observed"
+    fi
+done
+
+# The inverse of claim_neg: the 2026-12-21 Deck QA run is a RetroArch run of
+# 0.15.0 bytes, so a sentence that denies any such run is false. Keep the match
+# sentence-scoped with [^.]* and require the run verb and "RetroArch" so a true
+# sentence naming the earlier 0.15.0 archive passes. The alternation covers
+# both orders of the version and the run, and both orders inside the run
+# phrase, so wording order cannot hide the claim.
+fn_neg='(^|[^a-z])(no|never|none|not|without)([^a-z]|$)'
+fn_arch='retroarch[^.]*(run|ran|tested|used)|(run|ran|tested|used)[^.]*retroarch'
+false_neg_015="($fn_neg)[^.]*($fn_arch)[^.]*0\.15\.0"
+false_neg_015="$false_neg_015|($fn_neg)[^.]*0\.15\.0[^.]*($fn_arch)"
+false_neg_015="$false_neg_015|0\.15\.0[^.]*($fn_neg)[^.]*($fn_arch)"
+false_neg_015="$false_neg_015|retroarch[^.]*($fn_neg)[^.]*(run|ran|tested|used)[^.]*0\.15\.0"
+for f in README.md "$guide" "$notes"; do
+    if [ -f "$f" ] && norm "$f" | grep -Eiq -- "$false_neg_015"; then
+        fail "$f denies a RetroArch run of 0.15.0 bytes"
     fi
 done
 
@@ -400,6 +565,16 @@ for f in "$guide" "$notes"; do
     [ -f "$f" ] || continue
     if norm "$f" | grep -Eiq -- "$retired"; then
         fail "$f carries the retired audibility wording"
+    fi
+done
+# The retired R12 wording presented a non-gap as a gap. The video path masks
+# page bits 7-6 into a 14-bit display start; the unmodelled case is the 32K
+# managed-size carry, so refuse the old sentence wherever it returns.
+retired_r12='R12 page bits[^.]*(are |is |was |were )?not (modelled|modeled)'
+for f in README.md "$guide" "$notes"; do
+    [ -f "$f" ] || continue
+    if norm "$f" | grep -Eiq -- "$retired_r12"; then
+        fail "$f presents R12 page bits as a gap"
     fi
 done
 

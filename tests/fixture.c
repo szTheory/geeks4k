@@ -39,6 +39,19 @@ void crtc_write(fixture *code, uint8_t reg, uint8_t value)
     append(code, instructions, sizeof(instructions));
 }
 
+/* Select a CRTC register, read it through &BExx or &BFxx, store it. */
+void crtc_read(fixture *code, uint8_t reg, uint8_t high_port, uint16_t destination)
+{
+    const uint8_t instructions[] = {
+        0x01, 0x00, 0xbc,             /* LD BC,&BC00 */
+        0x3e, reg, 0xed, 0x79,        /* LD A,reg; OUT (C),A */
+        0x01, 0x00, high_port,        /* LD BC,&Bx00 */
+        0xed, 0x78,                   /* IN A,(C) */
+        0x32, (uint8_t)destination, (uint8_t)(destination >> 8) /* LD (nn),A */
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
 /* 64 characters per line and (38 + 1) * (7 + 1) = 312 lines, with HSYNC at
  * character 46 and VSYNC at line 240. */
 void standard_sync(fixture *code)

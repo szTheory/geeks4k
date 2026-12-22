@@ -70,3 +70,15 @@ gx4000_status cpr_parse(const void *data, size_t size, cpr_cartridge **out)
         free(cart);
     return status;
 }
+
+uint64_t cpr_digest(const cpr_cartridge *cart)
+{
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (unsigned bank = 0; bank < CPR_BANK_COUNT; ++bank) {
+        for (unsigned at = 0; at < CPR_BANK_SIZE; ++at) {
+            hash ^= cart->bank[bank][at];
+            hash *= UINT64_C(1099511628211);
+        }
+    }
+    return hash;
+}

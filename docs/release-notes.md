@@ -1,6 +1,6 @@
 # geeks4k release notes
 
-This is geeks4k version 0.14.0. It is a repository document and is not part of
+This is geeks4k version 0.16.0. It is a repository document and is not part of
 the playtest archive.
 
 ## What this release is
@@ -8,23 +8,16 @@ the playtest archive.
 An experimental libretro core for Linux x86_64, bundled with authored
 cartridges only.
 
-## What changed since the previous prerelease
+## What changed since 0.15.0
 
-- The picture is now a fixed 768x272 canvas with border, at aspect 177:136.
-- The guest's HSYNC and VSYNC now place the picture, through R2 and R7.
-- A screen blanked after the first picture now shows border colour.
-- Native frames are now 768x272 with a stride of 2304.
-- A started VSYNC pulse is now counted to its width, and the CRTC frame end no
-  longer cuts it short. PPI port B reads differently there and after R7, R9 or
-  R3 writes during a pulse, the pulse under way at reset lasts past register
-  setup, and the raster interrupt counter resynchronises only as a pulse
-  starts.
-- Each 48 kHz sound sample is now the average of the AY output over its
-  interval, so high tones are quieter: in the measured highest tone, power
-  above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale total
-  power. Low tones and constant levels keep their amplitude.
-- Legacy gate-array half-intensity colours now use the Plus/GX4000 level, so
-  half-bright colours are darker. Full-bright and black are unchanged.
+- The ASIC unlock now re-synchronises on a zero write, so programs that write
+  the standard unlock key after a CRTC register select can unlock the ASIC and
+  show a picture.
+- PPI port B register 1 is now read as the CRTC VSYNC input even with the
+  control direction bit set, so programs that poll port B can read the VSYNC
+  level.
+- Save states now validate the three PSG counters relationally, and a one-tick
+  sweep saves, checks and reloads a state across a full PSG interval.
 
 ## The picture
 
@@ -39,18 +32,32 @@ cartridges only.
   has not been measured, integer scaling falls from 4x to 2x, since 3x needs
   816 lines.
 - Native consumers of `gx4000_frame` now read width 768, height 272 and stride
-  2304. The functions are unchanged.
+  of 2304. The functions are unchanged.
 - After the first picture, a screen blanked with R1 or R6 zero shows border
   colour instead of holding the last picture.
 - A picture can take a few frames to settle after a sync change.
 
-The legacy palette has three levels per channel: off, half and full. The half
-level is the Plus/GX4000 value 6 of 15, from CPCEC's ASIC palette table; no
-GX4000 hardware was measured.
+A started VSYNC pulse is now counted to its width, and the CRTC frame end no
+longer cuts it short. PPI port B reads differently during a VSYNC pulse and
+after R7, R9 or R3 writes during a pulse; the pulse under way at reset lasts
+past register setup, and the raster interrupt counter resynchronises only on
+a VSYNC rising edge.
+
+Legacy gate-array half-intensity colours use the Plus/GX4000 level, so
+half-bright colours are darker; full-bright and black are unchanged. The legacy
+palette has three levels per channel: off, half and full. The half level is the
+Plus/GX4000 value 6 of 15, from CPCEC's ASIC palette table; no GX4000 hardware
+was measured.
 
 Picture placement follows documents and emulator source, and placement was not
 measured on hardware. Not modelled: R8 display skew, blanking, interlace,
 monitor roll and sync loss, and half-character HSYNC shifts.
+
+R12 reads back all eight bits, and the video path takes its low six bits into
+a 14-bit display start, `((crtc->reg[12] & 63) << 8) | crtc->reg[13]`, so page
+bits 7-6 are masked rather than missing. The unmodelled case is the 32K managed-size
+carry, where an R12 screen-size setting of 32K would cross into the second 16K
+block; the display start stays 14-bit and is pinned at `0x3fff`.
 
 VSYNC length follows documented CRTC 3/4 behaviour and was not measured on
 hardware.
@@ -62,9 +69,18 @@ the 4 MHz machine tick rate. High tones are quieter: in the measured highest
 tone, power above 12 kHz fell from 87.5 percent to 3.2 percent of full-scale
 total power, and low tones and constant levels keep their amplitude.
 
-The reference is an ideal box average, not a GX4000 recording. Audio has never
-been listened to, so how the quieter high tones sound is not known. The level
+The reference is an ideal box average, not a GX4000 recording. Music and
+effects were heard in the 2026-12-21 Deck QA run, while the
+quieter high tones remain unlistened, so how they sound is not known. The level
 table is unchanged.
+
+## Save states
+
+Save states are manual save and load only. The state is a fixed 1,323,676
+bytes with format version 1, and any other format version is refused. There is
+no cross-version migration and no core-side compression. Rewind, runahead and
+netplay are not claimed, and the core info file applies the `basic` save-state
+level.
 
 ## What the bundle contains
 
@@ -114,14 +130,32 @@ None of the following soft scroll behaviour was measured on hardware.
   A partial reading of MAME supports this and the specification question is
   open.
 
+The reset upper-ROM window is modelled from documentation and not measured on
+hardware. Title-3's boot depends on RAM being readable at the reset stack: its
+initialisation calls a routine that pushes a return address into RAM at `FFFD`
+and `FFFE`, and the `RET` reads those addresses through the upper-ROM window,
+which returns cartridge page 1 bytes at `3FFD` and `3FFE`, so the return is
+`0000` and the guest restarts. That title remains at a documented support
+boundary rather than a fix: the change that would make it boot is a
+compatibility-wide change to the reset memory map, which alters what every
+cartridge reads at `C000` to `FFFF` after reset, and the evidence cannot
+distinguish a core defect from a correct documented model. The other three
+retail titles and the control are unaffected and are covered by the ASIC unlock
+fix and the control baseline.
+
 ## Evidence
 
 Published 0.10.0 loaded and unloaded two of its authored cartridges in
 RetroArch on a Steam Deck. Published 0.11.0 loaded and exited its authored DMA
-interrupt cartridge in RetroArch Flatpak on a Steam Deck. These 0.14.0 files
-have not been run on a Steam Deck. Before handoff they are loaded in RetroArch
-1.22.2 on a virtual display, which shows nothing about speed, sound output or
-controllers.
+interrupt cartridge in RetroArch Flatpak on a Steam Deck.
+Deck QA ran an earlier 0.15.0 archive on a Steam Deck on 2026-12-21:
+four titles showed a single uniform picture, two others played, and live
+pacing on this build is not yet measured.
+That core differs from these 0.16.0 files because it does not carry the
+ASIC unlock fix, and its bundled documentation differs too, so no Deck run of
+these 0.16.0 bytes has been made. The release check runs the bundled
+cartridges in the project's headless libretro frontend, which shows nothing
+about speed, sound output or controllers.
 
 The release check uses the bundled cartridges in a headless Linux libretro
 frontend. Commercial game timing and physical pacing remain open. No commercial

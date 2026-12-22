@@ -23,7 +23,12 @@ enum {
     FRESH_PALETTE = 0x9006,
     UNMAPPED_RAM = 0x9007,
     REMAPPED_PALETTE = 0x9008,
-    INTERRUPT_COUNT = 0x9009
+    INTERRUPT_COUNT = 0x9009,
+    PPI_PORT_B_DONE = 0x9010,
+    PPI_PORT_B_PORT_C = 0x9011,
+    C1_DONE = 0x9012,
+    CRTC_READBACK = 0x9200,
+    C1_DEADLINE = 4 * PAL_FRAME_TICKS
 };
 
 #define AY_CAPTURE_SAMPLES \
@@ -414,10 +419,12 @@ static fixture make_scroll_relock_cartridge(void)
 
     store_byte(&code, 0x6804, 0xb5);
     scroll_show(&code, 1);
-    /* The unlock sequence of map_asic with 00h in place of CDh: a relock. */
+    /* The hardware relock: a zero re-syncs the unlock pointer, the key runs
+     * through cd (relock), and a trailing zero holds it so the next CRTC
+     * select does not complete a fresh unlock. */
     const uint8_t relock[] = {
-        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
-        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0x00
+        0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0x00
     };
     for (size_t i = 0; i < sizeof(relock); ++i)
         out_byte(&code, 0xbc, relock[i]);
@@ -1963,6 +1970,288 @@ static void asic_test(void)
     gx4000_destroy(machine);
 }
 
+/* Emit a read of &BExx/&BFxx without re-selecting a register, so the read
+ * observes whatever the guest's last select left latched. */
+static void read_port(fixture *code, uint8_t high_port, uint16_t destination)
+{
+    const uint8_t instructions[] = {
+        0x01, 0x00, high_port,        /* LD BC,&Bx00 */
+        0xed, 0x78,                   /* IN A,(C) */
+        0x32, (uint8_t)destination, (uint8_t)(destination >> 8)
+    };
+    append(code, instructions, sizeof(instructions));
+}
+
+static fixture make_crtc_read_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+
+    /* Cold state: no select write, then the status entries. */
+    read_port(&code, 0xbf, CRTC_READBACK + 0);   /* select 0 -> R16 = 0 */
+    crtc_read(&code, 2, 0xbf, CRTC_READBACK + 1);/* 0x40 */
+    crtc_read(&code, 3, 0xbf, CRTC_READBACK + 2);/* 0x10 */
+
+    /* Distinctive values. */
+    crtc_write(&code, 8, 0xaa);
+    crtc_write(&code, 9, 0x55);
+    crtc_write(&code, 10, 0x11);
+    crtc_write(&code, 11, 0x22);
+    crtc_write(&code, 12, 0xc5);
+    crtc_write(&code, 13, 0xb4);
+    crtc_write(&code, 14, 0x15);
+    crtc_write(&code, 15, 0x67);
+
+    /* Alias table and both read ports. */
+    crtc_read(&code, 12, 0xbf, CRTC_READBACK + 3);   /* 0xc5 */
+    crtc_read(&code, 12, 0xbe, CRTC_READBACK + 4);   /* 0xc5 */
+    crtc_read(&code, 13, 0xbf, CRTC_READBACK + 5);   /* 0xb4 */
+    crtc_read(&code, 4,  0xbf, CRTC_READBACK + 6);   /* 0xc5 */
+    crtc_read(&code, 20, 0xbf, CRTC_READBACK + 7);   /* 0xc5 */
+    crtc_read(&code, 5,  0xbf, CRTC_READBACK + 8);   /* 0xb4 */
+    crtc_read(&code, 6,  0xbf, CRTC_READBACK + 9);   /* 0x15 */
+    crtc_read(&code, 7,  0xbf, CRTC_READBACK + 10);  /* 0x67 */
+    crtc_read(&code, 31, 0xbf, CRTC_READBACK + 11);  /* 0x67 */
+    crtc_read(&code, 0,  0xbf, CRTC_READBACK + 12);  /* 0x00 */
+    crtc_read(&code, 8,  0xbf, CRTC_READBACK + 13);  /* 0x00 */
+    crtc_read(&code, 1,  0xbf, CRTC_READBACK + 14);  /* 0x00 */
+    crtc_read(&code, 9,  0xbf, CRTC_READBACK + 15);  /* 0x00 */
+    crtc_read(&code, 2,  0xbf, CRTC_READBACK + 16);  /* 0x40 */
+    crtc_read(&code, 10, 0xbf, CRTC_READBACK + 17);  /* 0x40 */
+    crtc_read(&code, 3,  0xbf, CRTC_READBACK + 18);  /* 0x10 */
+    crtc_read(&code, 11, 0xbf, CRTC_READBACK + 19);  /* 0x10 */
+    crtc_read(&code, 0x2c, 0xbf, CRTC_READBACK + 20);/* 44 & 31 = 12 -> 0xc5 */
+    crtc_read(&code, 0xff, 0xbf, CRTC_READBACK + 21);/* 31 -> 0x67 */
+
+    /* Widths and read-only registers. */
+    crtc_write(&code, 14, 0xff);
+    crtc_read(&code, 14, 0xbf, CRTC_READBACK + 22);  /* 0x3f */
+    crtc_write(&code, 15, 0xff);
+    crtc_read(&code, 15, 0xbf, CRTC_READBACK + 23);  /* 0xff */
+    crtc_write(&code, 16, 0xff);
+    crtc_read(&code, 16, 0xbf, CRTC_READBACK + 24);  /* 0x00 */
+    crtc_write(&code, 17, 0xff);
+    crtc_read(&code, 17, 0xbf, CRTC_READBACK + 25);  /* 0x00 */
+
+    /* BCxx/BDxx and the two windows that must not be shadowed. */
+    out_byte(&code, 0xbc, 12);                       /* select R12 */
+    read_port(&code, 0xbc, CRTC_READBACK + 26);      /* 0xff */
+    read_port(&code, 0xbd, CRTC_READBACK + 27);      /* 0xff */
+    out_byte(&code, 0xf6, 0x55);                     /* PPI port C latch */
+    read_port(&code, 0xf6, CRTC_READBACK + 28);      /* 0x55, not 0xc5 */
+    read_port(&code, 0x7e, CRTC_READBACK + 29);      /* 0xff, not 0xc5 */
+
+    /* Unlock selects R14; re-select restores R12. */
+    crtc_write(&code, 14, 0x15);
+    map_asic(&code);
+    read_port(&code, 0xbe, CRTC_READBACK + 30);      /* 0x15 */
+    crtc_read(&code, 12, 0xbf, CRTC_READBACK + 31);  /* 0xc5 */
+
+    /* Relock (a zero re-sync, the key through cd, then a zero to hold it)
+     * selects R16. */
+    const uint8_t relock[] = {
+        0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0x00
+    };
+    for (size_t i = 0; i < sizeof(relock); ++i)
+        out_byte(&code, 0xbc, relock[i]);
+    read_port(&code, 0xbf, CRTC_READBACK + 32);      /* 0x00 */
+    crtc_read(&code, 12, 0xbf, CRTC_READBACK + 33);  /* 0xc5 */
+
+    store_byte(&code, CRTC_READBACK + 34, 0x5a);     /* done marker */
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+static void crtc_read_test(void)
+{
+    static const uint8_t expected[] = {
+        0x00, 0x40, 0x10,
+        0xc5, 0xc5, 0xb4, 0xc5, 0xc5, 0xb4,
+        0x15, 0x67, 0x67, 0x00, 0x00, 0x00,
+        0x00, 0x40, 0x40, 0x10, 0x10,
+        0xc5, 0x67, 0x3f, 0xff,
+        0x00, 0x00, 0xff, 0xff,
+        0x55, 0xff, 0x15,
+        0xc5, 0x00, 0xc5
+    };
+    const fixture image = make_crtc_read_cartridge();
+    gx4000 *machine = boot(&image);
+    while (gx4000_diagnostic_ram(machine, CRTC_READBACK + 34) != 0x5a) {
+        CHECK(gx4000_diagnostic_ticks(machine) < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+    }
+    for (size_t i = 0; i < sizeof(expected); ++i)
+        CHECK(gx4000_diagnostic_ram(machine, (uint16_t)(CRTC_READBACK + i)) == expected[i]);
+    CHECK(!gx4000_diagnostic_asic_unlocked(machine)); /* after the relock */
+    gx4000_destroy(machine);
+}
+
+/* PPI control 0x90 leaves the port-B direction bit clear (A input, C output).
+ * This is the QUAL-04 case: port B must still read the CRTC VSYNC level as an
+ * input, independent of the direction bit. It is not the C1 reproduction, whose
+ * recorded controls all have bit 1 set. The poll sits before map_asic and every
+ * gate-array ink write, so a stalled port-B read also leaves the ink table
+ * empty. */
+static fixture make_ppi_port_b_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t start[] = {
+        0xf3,                    /* DI */
+        0x01, 0x00, 0xdf,        /* LD BC,&DF00 */
+        0x3e, 0x81, 0xed, 0x79,  /* Map physical bank 1 at &C000 */
+        0x3a, 0x00, 0xc0,        /* LD A,(&C000) */
+        0x32, 0x00, 0x90,        /* LD (&9000),A */
+        0x3e, 0x85, 0xed, 0x79,  /* Map physical bank 5 */
+        0x3a, 0x00, 0xc0,
+        0x32, 0x01, 0x90,
+        0x3e, 0x80,
+        0x32, 0x00, 0xc0         /* Write through upper ROM to video RAM */
+    };
+    append(&code, start, sizeof(start));
+    crtc_write(&code, 0, 63);    /* 64 characters per line */
+    crtc_write(&code, 4, 38);    /* 39 character rows per frame */
+    crtc_write(&code, 9, 7);     /* 8 scanlines per character row */
+    crtc_write(&code, 12, 0x30); /* Video at &C000 */
+    crtc_write(&code, 1, 40);    /* 640 mode-2 visible dots */
+    crtc_write(&code, 6, 25);    /* 200 displayed scanlines */
+    crtc_write(&code, 2, 46);    /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);  /* Sync widths */
+    crtc_write(&code, 7, 30);    /* VSYNC begins at line 240 */
+    out_byte(&code, 0xf7, 0x90); /* A input, port-B direction bit clear, C output */
+    wait_vsync_edges(&code, 1);  /* Poll port B bit 0 before any ASIC or ink write */
+    map_asic(&code);             /* Unlock and map the ASIC */
+    out_byte(&code, 0x7f, 0x82); /* Mode 2, both ROM windows enabled */
+    out_byte(&code, 0x7f, 0);    /* Pen 0 */
+    out_byte(&code, 0x7f, 0x54); /* Black */
+    out_byte(&code, 0x7f, 1);    /* Pen 1 */
+    out_byte(&code, 0x7f, 0x4c); /* Bright red */
+    out_byte(&code, 0xf6, 0x5a); /* Port C stays an output */
+    read_port(&code, 0xf6, PPI_PORT_B_PORT_C);
+    store_byte(&code, PPI_PORT_B_DONE, 0x5a);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0xb5);
+}
+
+static void ppi_port_b_test(void)
+{
+    static const uint8_t red_black[] = {255, 0, 0, 0, 0, 0};
+    const fixture image = make_ppi_port_b_cartridge();
+    gx4000 *machine = boot(&image);
+    uint32_t elapsed = 0;
+    while (gx4000_diagnostic_ram(machine, PPI_PORT_B_DONE) != 0x5a) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    const gx4000_diagnostic_state snapshot = gx4000_diagnostic_snapshot(machine);
+    CHECK(snapshot.ink[1] == 0x0f0);
+    CHECK(snapshot.asic_unlocked);
+    CHECK(gx4000_diagnostic_ram(machine, PPI_PORT_B_PORT_C) == 0x5a);
+    /* The guest passes the poll after the first frame's VSYNC retrace, so a
+     * frame is already published here; first_frame's no-frame precondition
+     * cannot hold. Wait for the next published frame, which shows the ink
+     * written after that retrace. */
+    gx4000_frame frame;
+    while (!gx4000_get_frame(machine, &frame) || frame.number < 2) {
+        CHECK(elapsed < FIRST_FRAME_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    CHECK(frame.width == 768 && frame.height == 272 && frame.stride == 2304);
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, red_black, sizeof(red_black)) == 0);
+    printf("ppi port B: frame %llu at tick %llu, ink[1]=%03x, port C readback %02x\n",
+           (unsigned long long)frame.number,
+           (unsigned long long)gx4000_diagnostic_ticks(machine),
+           (unsigned)snapshot.ink[1],
+           (unsigned)gx4000_diagnostic_ram(machine, PPI_PORT_B_PORT_C));
+    gx4000_destroy(machine);
+}
+
+/* C1 reproduction. The guest programs the CRTC, whose final selects are a
+ * nonzero register followed by register 0 (a zero write), then writes the
+ * standard ASIC unlock sequence. The hardware unlock pointer re-syncs on the
+ * zero, so the sequence still unlocks; a core that keeps a poisoned pointer
+ * stays locked. The guest then maps the ASIC and waits for the mapped tile
+ * readback to show the ASIC's four-bit mask. A locked ASIC leaves the write in
+ * RAM and the readback stays FFh, so the wait never ends and the test reaches
+ * C1_DEADLINE. A fixed core unlocks, the tile readback reads 0Fh, and the guest
+ * sets pen 1 bright red and writes one pixel at the screen origin. */
+static fixture make_c1_cartridge(void)
+{
+    fixture code = {0};
+    const uint8_t disable_interrupts = 0xf3;
+    append(&code, &disable_interrupts, 1);
+    crtc_write(&code, 0, 63);    /* 64 characters per line */
+    crtc_write(&code, 4, 38);    /* 39 character rows per frame */
+    crtc_write(&code, 9, 7);     /* 8 scanlines per character row */
+    crtc_write(&code, 12, 0x30); /* Video at &C000 */
+    crtc_write(&code, 1, 40);    /* 640 mode-2 visible dots */
+    crtc_write(&code, 6, 25);    /* 200 displayed scanlines */
+    crtc_write(&code, 2, 46);    /* HSYNC position */
+    crtc_write(&code, 3, 0x8e);  /* Sync widths */
+    crtc_write(&code, 7, 30);    /* VSYNC begins at line 240 */
+    /* The C1 condition: a nonzero CRTC select, then register 0 (the zero). */
+    out_byte(&code, 0xbc, 0x0f);
+    out_byte(&code, 0xbc, 0x00);
+    const uint8_t unlock[] = {
+        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0xee
+    };
+    for (size_t i = 0; i < sizeof(unlock); ++i)
+        out_byte(&code, 0xbc, unlock[i]);
+    out_byte(&code, 0x7f, 0xb8); /* RMR2 = 18h with bit 5: map the ASIC */
+    out_byte(&code, 0x7f, 0x82); /* Mode 2, both ROM windows enabled */
+    const uint8_t tile[] = {
+        0x3e, 0xff,              /* LD A,FFh */
+        0x32, 0x00, 0x40         /* LD (&4000),A */
+    };
+    append(&code, tile, sizeof(tile));
+    const uint8_t check[] = {
+        0x3a, 0x00, 0x40,        /* LD A,(&4000) */
+        0xfe, 0x0f,              /* CP 0Fh */
+        0x20, 0xf9               /* JR NZ, back to the LD A */
+    };
+    append(&code, check, sizeof(check));
+    out_byte(&code, 0x7f, 0x01); /* Pen 1 */
+    out_byte(&code, 0x7f, 0x4c); /* Bright red */
+    store_byte(&code, 0xc000, 0x80); /* Pen 1 at the screen origin */
+    store_byte(&code, C1_DONE, 0x5a);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0xb5);
+}
+
+static void c1_fix_test(void)
+{
+    static const uint8_t red_black[] = {255, 0, 0, 0, 0, 0};
+    const fixture image = make_c1_cartridge();
+    gx4000 *machine = boot(&image);
+    uint32_t elapsed = 0;
+    while (gx4000_diagnostic_ram(machine, C1_DONE) != 0x5a) {
+        CHECK(elapsed < C1_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    const gx4000_diagnostic_state snapshot = gx4000_diagnostic_snapshot(machine);
+    CHECK(snapshot.asic_unlocked);
+    CHECK(snapshot.ink[1] == 0x0f0);
+    gx4000_frame frame;
+    while (!gx4000_get_frame(machine, &frame) || frame.number < 2) {
+        CHECK(elapsed < C1_DEADLINE);
+        CHECK(gx4000_advance(machine, 4));
+        elapsed += 4;
+    }
+    CHECK(frame.width == 768 && frame.height == 272 && frame.stride == 2304);
+    CHECK(memcmp(frame.rgb + 39 * frame.stride + 64 * 3, red_black, sizeof(red_black)) == 0);
+    printf("C1 fix: ASIC unlocked, ink[1]=%03x, red pen at canvas (64,39)\n",
+           (unsigned)snapshot.ink[1]);
+    gx4000_destroy(machine);
+}
+
 static void legacy_irq_test(void)
 {
     const fixture image = make_asic_cartridge(0, false);
@@ -2516,6 +2805,12 @@ int main(int argc, char **argv)
         asic_test();
     else if (strcmp(argv[1], "legacy-irq") == 0)
         legacy_irq_test();
+    else if (strcmp(argv[1], "crtc-read") == 0)
+        crtc_read_test();
+    else if (strcmp(argv[1], "ppi-port-b") == 0)
+        ppi_port_b_test();
+    else if (strcmp(argv[1], "c1-fix") == 0)
+        c1_fix_test();
     else if (strcmp(argv[1], "rom-select") == 0)
         rom_select_native_test(NULL);
     else if (strcmp(argv[1], "spectrum") == 0)

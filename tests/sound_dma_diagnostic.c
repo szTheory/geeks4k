@@ -1712,10 +1712,11 @@ static fixture make_dma_irq_cartridge(void)
     dma_irq_sync(&code);
     dma_irq_start(&code, 1, 0x4040);
     ay_wait_loops(&code, 200);
-    /* The unlock sequence of map_asic with 00h in place of CDh. */
+    /* A zero re-syncs the unlock pointer, the key runs through cd (relock),
+     * and a trailing zero holds it. */
     static const uint8_t relock[] = {
-        0xff, 0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
-        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0x00
+        0x00, 0xff, 0x77, 0xb3, 0x51, 0xa8, 0xd4, 0x62,
+        0x39, 0x9c, 0x46, 0x2b, 0x15, 0x8a, 0xcd, 0x00
     };
     for (size_t i = 0; i < sizeof(relock); ++i)
         out_byte(&code, 0xbc, relock[i]);
