@@ -27,7 +27,7 @@
 #include <unistd.h>
 #endif
 
-enum { CAPTURE_LINES = 64, CAPTURE_WIDTH = 384 };
+enum { CAPTURE_LINES = 128, CAPTURE_WIDTH = 384 };
 
 typedef struct {
     char line[CAPTURE_LINES][CAPTURE_WIDTH];
@@ -988,12 +988,166 @@ static void boundaries(void)
     remove_temp_directory(directory);
 }
 
+/* Fixture that guarantees both rings wrap: 70 guest OUTs fill the I/O ring,
+ * then 100 NOPs and a HALT fill the PC ring with a linear (non-repeating)
+ * fetch run. The OUTs only touch the gate/PPI/CRTC/upper-bank ports, none of
+ * which changes the instruction stream at 0x0000. */
+static fixture ring_wrap_fixture(void)
+{
+    fixture code = {0};
+    const uint8_t di = 0xf3;
+    append(&code, &di, 1);
+    for (unsigned i = 0; i < 70; ++i)
+        out_byte(&code, (uint8_t)(i & 0x3f), (uint8_t)i);
+    append_nops(&code, 100);
+    const uint8_t halt = 0x76;
+    append(&code, &halt, 1);
+    return wrap_cartridge(&code, 0);
+}
+
+/* JR -2 spins on one opcode address, so the PC ring repeats with period 1. */
+static fixture ring_spin_fixture(void)
+{
+    fixture code = {0};
+    const uint8_t spin[] = {0x18, 0xfe}; /* JR -2 */
+    append(&code, spin, sizeof(spin));
+    return wrap_cartridge(&code, 0);
+}
+
+static void ring_capture_report(gx4000 *machine, line_capture *out)
+{
+    memset(out, 0, sizeof(*out));
+    gx4000_diagnostic_io_counter_ring_report(machine, capture, out);
+}
+
+static size_t ring_lines(const line_capture *got, const char *prefix)
+{
+    const size_t length = strlen(prefix);
+    size_t count = 0;
+    for (size_t i = 0; i < got->count; ++i)
+        if (strncmp(got->line[i], prefix, length) == 0)
+            ++count;
+    return count;
+}
+
+/* Independent copy of the kind vocabulary, so a name change in the recorder
+ * cannot silently pass the test. */
+static const char *const ring_kind_names[] = {
+    "port_read", "port_write", "ppi_read", "ppi_write", "crtc_select",
+    "crtc_write", "crtc_read", "psg_drive", "gate_array", "upper_bank",
+    "asic_read", "asic_write", "dma", "ay"
+};
+
+static bool ring_kind_valid(const char *line)
+{
+    const char *at = strstr(line, " kind=");
+    if (at == NULL)
+        return false;
+    at += strlen(" kind=");
+    for (size_t i = 0; i < sizeof(ring_kind_names) / sizeof(ring_kind_names[0]); ++i) {
+        const size_t length = strlen(ring_kind_names[i]);
+        if (strncmp(at, ring_kind_names[i], length) == 0 && at[length] == ' ')
+            return true;
+    }
+    return false;
+}
+
+static void ring_case(void)
+{
+    /* Wrap fixture: both rings fill and report oldest to newest. */
+    const fixture wrap = ring_wrap_fixture();
+    gx4000 *machine = gx4000_create();
+    CHECK(machine != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(machine));
+    CHECK(gx4000_load(machine, wrap.bytes, wrap.size) == GX4000_OK);
+    run_until_halt(machine);
+
+    line_capture got = {0};
+    ring_capture_report(machine, &got);
+    CHECK(ring_lines(&got, "IO-COUNTER pc-ring ") == GX4000_DIAGNOSTIC_PC_RING);
+    CHECK(ring_lines(&got, "IO-COUNTER io-ring ") == GX4000_DIAGNOSTIC_IO_RING);
+
+    unsigned expected = 1;
+    for (size_t i = 0; i < got.count; ++i) {
+        if (strncmp(got.line[i], "IO-COUNTER pc-ring ", 19) == 0) {
+            CHECK(field(got.line[i], "seq") == expected);
+            ++expected;
+        }
+    }
+    CHECK(expected == GX4000_DIAGNOSTIC_PC_RING + 1);
+    expected = 1;
+    for (size_t i = 0; i < got.count; ++i) {
+        if (strncmp(got.line[i], "IO-COUNTER io-ring ", 19) == 0) {
+            CHECK(field(got.line[i], "seq") == expected);
+            CHECK(strstr(got.line[i], " value=") != NULL);
+            CHECK(ring_kind_valid(got.line[i]));
+            ++expected;
+        }
+    }
+    CHECK(expected == GX4000_DIAGNOSTIC_IO_RING + 1);
+
+    /* The newest pc-ring entry is the most recently released fetch. */
+    const char *last_pc = NULL;
+    for (size_t i = 0; i < got.count; ++i)
+        if (strncmp(got.line[i], "IO-COUNTER pc-ring ", 19) == 0)
+            last_pc = got.line[i];
+    CHECK(last_pc != NULL);
+    unsigned seq = 0, address = 0, opcode = 0;
+    unsigned long long tick = 0;
+    CHECK(sscanf(last_pc,
+                 "IO-COUNTER pc-ring seq=%u address=%x opcode=%x tick=%llu",
+                 &seq, &address, &opcode, &tick) == 4);
+    const gx4000_fetch released = gx4000_diagnostic_fetch(machine);
+    CHECK(address == released.address);
+    CHECK(opcode == released.opcode);
+
+    /* The linear NOP tail does not repeat, so the loop signature is 0. */
+    CHECK(gx4000_diagnostic_loop_period(machine) == 0);
+
+    /* Two captures without advancing are byte-identical. */
+    line_capture again = {0};
+    ring_capture_report(machine, &again);
+    CHECK(got.count == again.count);
+    for (size_t i = 0; i < got.count; ++i)
+        CHECK(strcmp(got.line[i], again.line[i]) == 0);
+
+    /* A machine reset preserves the counter and zeroes the rings. */
+    CHECK(gx4000_reset(machine));
+    line_capture after_reset = {0};
+    ring_capture_report(machine, &after_reset);
+    CHECK(after_reset.count == 0);
+    gx4000_destroy(machine);
+
+    /* Spin fixture: the PC ring repeats with period 1. */
+    const fixture spin = ring_spin_fixture();
+    gx4000 *spinner = gx4000_create();
+    CHECK(spinner != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(spinner));
+    CHECK(gx4000_load(spinner, spin.bytes, spin.size) == GX4000_OK);
+    CHECK(gx4000_advance(spinner, 4096));
+    CHECK(gx4000_diagnostic_loop_period(spinner) == 1);
+    gx4000_destroy(spinner);
+
+    /* The snapshot agrees with the accessors on fixture A. */
+    const fixture image = fixture_a();
+    gx4000 *snapshot_machine = gx4000_create();
+    CHECK(snapshot_machine != NULL);
+    CHECK(gx4000_diagnostic_io_counter_enable(snapshot_machine));
+    CHECK(gx4000_load(snapshot_machine, image.bytes, image.size) == GX4000_OK);
+    run_until_halt(snapshot_machine);
+    const gx4000_diagnostic_state state =
+        gx4000_diagnostic_snapshot(snapshot_machine);
+    CHECK(state.tick == gx4000_diagnostic_ticks(snapshot_machine));
+    CHECK(state.asic_unlocked ==
+          gx4000_diagnostic_asic_unlocked(snapshot_machine));
+    gx4000_destroy(snapshot_machine);
+}
+
 static void self_check(void)
 {
     /* The allocation cap is exercised by a test that runs, not only by the
      * unregistered overhead mode. */
     CHECK(sizeof(gx4000_io_counter) <= 262144);
-
     gx4000 *machine = gx4000_create();
     CHECK(machine != NULL);
 
@@ -1064,6 +1218,8 @@ static void self_check(void)
     gx4000_destroy(machine);
 
     fixture_a_check();
+    /* The PC/I/O rings, loop signature, determinism and reset clearing. */
+    ring_case();
 
     /* Fixture B: exact DMA counts and a list-length mutation. */
     fixture_b_check(false, 2, 1, 2);
